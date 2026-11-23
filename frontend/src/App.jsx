@@ -146,13 +146,13 @@ function App() {
   const callLabel = callState === 'connecting' ? 'Connecting…' : 'Start call'
 
   return (
-    <main className="min-h-screen px-5 py-6 md:px-10 md:py-9">
+    <main className="app-shell min-h-screen px-5 py-6 md:px-10 md:py-9">
       <div className="mx-auto max-w-7xl">
         <audio ref={remoteAudioRef} autoPlay playsInline className="hidden" />
-        <header className="flex items-center justify-between border-b border-stone-200 pb-5">
+        <header className="masthead flex items-center justify-between border-b border-stone-200 pb-5">
           <a className="brand flex items-center gap-3" href="/" aria-label="Voice Clinic home">
-            <span className="brand-mark">V</span>
-            <span>voice clinic</span>
+            <span className="brand-mark" aria-hidden="true"><span /></span>
+            <span className="brand-name">kindred<span> / </span>clinic</span>
           </a>
           <div className="flex items-center gap-2 text-xs font-medium uppercase tracking-[0.14em] text-stone-500">
             <span className={`status-dot ${dataState === 'ready' ? 'status-dot-ready' : ''}`} />
@@ -160,24 +160,24 @@ function App() {
           </div>
         </header>
 
-        <section className="mt-10 flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
+        <section className="page-intro mt-10 flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
           <div>
-            <p className="eyebrow">Clinic operations</p>
-            <h1 className="mt-2 text-4xl font-semibold tracking-tight text-stone-900 md:text-5xl">Appointments</h1>
+            <p className="eyebrow"><span className="eyebrow-mark" /> The care desk <span className="intro-date">/ daily view</span></p>
+            <h1 className="mt-2 text-4xl font-semibold tracking-tight text-stone-900 md:text-5xl">A little more <em>care,</em><br className="desktop-break" /> a little less admin.</h1>
           </div>
-          <p className="max-w-sm text-sm leading-6 text-stone-500">A live view of your voice booking assistant and clinic schedule.</p>
+          <p className="intro-note max-w-sm text-sm leading-6 text-stone-500">Your front desk, in good hands. Listen in on the booking line and keep today’s clinic moving.</p>
         </section>
 
         <section className="dashboard-grid mt-8">
           <article className="panel call-panel">
             <div className="flex items-start justify-between">
               <div>
-                <p className="eyebrow">Voice assistant</p>
-                <h2 className="panel-title mt-2">Test a call</h2>
+                <p className="eyebrow"><span className="eyebrow-mark" /> The front desk</p>
+                <h2 className="panel-title mt-2">Say hello.</h2>
               </div>
               <span className="pill">{callState === 'connected' ? 'Connected' : callState === 'connecting' ? 'Connecting' : callState === 'error' ? 'Call error' : 'Ready'}</span>
             </div>
-            <p className="mt-3 max-w-sm text-sm leading-6 text-stone-500">Check availability, book an appointment, or cancel a booking by voice.</p>
+            <p className="call-description mt-3 max-w-sm text-sm leading-6 text-stone-500">Ask about a doctor, find a time, or take care of an appointment. Just speak naturally.</p>
             <div className={`call-orb ${callState === 'connected' ? 'call-orb-live' : ''}`} aria-hidden="true"><span /></div>
             {callState === 'connected' ? (
               <button className="end-button" type="button" onClick={endCall}>End call <span aria-hidden="true">×</span></button>
@@ -210,7 +210,7 @@ function App() {
           <div className="right-column">
             <article className="panel">
               <div className="flex items-center justify-between">
-                <div><p className="eyebrow">Care team</p><h2 className="panel-title mt-2">Doctors</h2></div>
+                <div><p className="eyebrow"><span className="eyebrow-mark" /> Here for you</p><h2 className="panel-title mt-2">Your care team</h2></div>
                 <span className="count">{dataState === 'ready' ? String(doctors.length).padStart(2, '0') : '—'}</span>
               </div>
               {dataState === 'loading' ? <p className="panel-state">Loading doctors and availability…</p> : null}
@@ -239,7 +239,7 @@ function App() {
 
             <article className="panel appointments-panel">
               <div className="flex items-center justify-between">
-                <div><p className="eyebrow">Schedule</p><h2 className="panel-title mt-2">Appointments</h2></div>
+                <div><p className="eyebrow"><span className="eyebrow-mark" /> On the calendar</p><h2 className="panel-title mt-2">Coming up</h2></div>
                 <span className="count">{dataState === 'ready' ? String(appointments.filter((item) => item.status === 'booked').length).padStart(2, '0') : '—'}</span>
               </div>
               {dataState === 'error' ? <p className="panel-state error-state">{dataError}</p> : null}

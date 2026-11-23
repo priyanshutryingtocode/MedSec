@@ -1,0 +1,21 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyd
+.venv/
+venv/
+
+# Local environment and secrets
+.env
+.env.*
+!.env.example
+
+# Tooling and local state
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.log
+
+# Frontend dependencies and build output (for later phases)
+node_modules/
+dist/

@@ -1,14 +1,36 @@
-"""FastAPI endpoints for clinic data and the future voice call UI."""
+"""FastAPI endpoints for clinic data and browser voice sessions."""
 
+import os
+from contextlib import asynccontextmanager
 from datetime import date
+from pathlib import Path
 
-from fastapi import FastAPI, Query, Request
+from dotenv import load_dotenv
+from fastapi import BackgroundTasks, FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from pipecat.transports.smallwebrtc.request_handler import (
+    SmallWebRTCPatchRequest,
+    SmallWebRTCRequest,
+    SmallWebRTCRequestHandler,
+)
 
+load_dotenv(Path(__file__).parent / ".env")
+
+from bot import run_bot
 from store import BookingStore
 
-app = FastAPI(title="Voice Clinic API")
+small_webrtc_handler = SmallWebRTCRequestHandler()
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    """Release WebRTC connections when the API shuts down."""
+    yield
+    await small_webrtc_handler.close()
+
+
+app = FastAPI(title="Voice Clinic API", lifespan=lifespan)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
@@ -25,6 +47,34 @@ booking_store = BookingStore()
 async def health() -> dict[str, str]:
     """Return a simple status response for local development checks."""
     return {"status": "ok"}
+
+
+@app.post("/api/offer")
+async def offer(
+    request: SmallWebRTCRequest,
+    background_tasks: BackgroundTasks,
+):
+    """Accept a browser WebRTC offer and start a Pipecat worker."""
+    if not os.getenv("ELEVENLABS_API_KEY") or not os.getenv("GOOGLE_API_KEY"):
+        raise HTTPException(
+            status_code=503,
+            detail="Configure ELEVENLABS_API_KEY and GOOGLE_API_KEY in backend/.env first.",
+        )
+
+    async def start_bot(connection) -> None:
+        background_tasks.add_task(run_bot, connection)
+
+    return await small_webrtc_handler.handle_web_request(
+        request=request,
+        webrtc_connection_callback=start_bot,
+    )
+
+
+@app.patch("/api/offer")
+async def patch_offer(request: SmallWebRTCPatchRequest) -> dict[str, str]:
+    """Apply ICE candidate updates from the browser client."""
+    await small_webrtc_handler.handle_patch_request(request)
+    return {"status": "success"}
 
 
 @app.get("/api/doctors")

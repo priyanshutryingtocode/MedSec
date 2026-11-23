@@ -1,21 +1,162 @@
-const doctors = [
-  { initials: 'AM', name: 'Dr. Asha Mehta', specialty: 'Cardiology', color: 'sage' },
-  { initials: 'RK', name: 'Dr. Rohan Kapoor', specialty: 'Dermatology', color: 'blue' },
-  { initials: 'NS', name: 'Dr. Neha Shah', specialty: 'General medicine', color: 'sand' },
-]
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { PipecatClient } from '@pipecat-ai/client-js'
+import { SmallWebRTCTransport } from '@pipecat-ai/small-webrtc-transport'
+
+const API_BASE = import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000'
+
+function shortDate(value) {
+  if (!value) return ''
+  return new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' }).format(
+    new Date(`${value}T00:00:00`),
+  )
+}
 
 function App() {
+  const [doctors, setDoctors] = useState([])
+  const [appointments, setAppointments] = useState([])
+  const [dataState, setDataState] = useState('loading')
+  const [dataError, setDataError] = useState('')
+  const [callState, setCallState] = useState('idle')
+  const [callError, setCallError] = useState('')
+  const [transcript, setTranscript] = useState([])
+  const clientRef = useRef(null)
+  const remoteAudioRef = useRef(null)
+
+  const refreshDashboard = useCallback(async () => {
+    try {
+      const [doctorResponse, appointmentResponse] = await Promise.all([
+        fetch(`${API_BASE}/api/doctors`),
+        fetch(`${API_BASE}/api/appointments`),
+      ])
+      if (!doctorResponse.ok || !appointmentResponse.ok) {
+        throw new Error('The clinic API returned an error. Check that the backend is running.')
+      }
+      const [doctorData, appointmentData] = await Promise.all([
+        doctorResponse.json(),
+        appointmentResponse.json(),
+      ])
+      setDoctors(doctorData)
+      setAppointments(appointmentData)
+      setDataError('')
+      setDataState('ready')
+    } catch (error) {
+      setDataError(error.message || 'Could not load clinic data.')
+      setDataState('error')
+    }
+  }, [])
+
+  useEffect(() => {
+    refreshDashboard()
+    const events = new EventSource(`${API_BASE}/api/events`)
+    const refreshAfterChange = () => refreshDashboard()
+    events.addEventListener('appointment_booked', refreshAfterChange)
+    events.addEventListener('appointment_cancelled', refreshAfterChange)
+    return () => events.close()
+  }, [refreshDashboard])
+
+  const addTranscriptLine = useCallback((line) => {
+    setTranscript((current) => {
+      const existingIndex = current.findIndex((item) => item.id === line.id)
+      if (existingIndex === -1) return [...current, line]
+      return current.map((item, index) => index === existingIndex ? { ...item, ...line } : item)
+    })
+  }, [])
+
+  const startCall = async () => {
+    setCallError('')
+    setCallState('connecting')
+    setTranscript([])
+    try {
+      const client = new PipecatClient({
+        transport: new SmallWebRTCTransport(),
+        enableCam: false,
+        enableMic: true,
+        callbacks: {
+          onBotReady: () => setCallState('connected'),
+          onDisconnected: () => {
+            clientRef.current = null
+            setCallState('idle')
+          },
+          onError: (message) => {
+            const detail = message?.data?.error || message?.data?.message || 'The voice call failed.'
+            setCallError(detail)
+            setCallState('error')
+          },
+          onDeviceError: (error) => {
+            setCallError(error?.message || 'Microphone access is unavailable.')
+            setCallState('error')
+          },
+          onTrackStarted: (track, participant) => {
+            // Pipecat reports local and remote tracks. Only play the bot's audio.
+            if (participant?.local || track.kind !== 'audio' || !remoteAudioRef.current) return
+            const player = remoteAudioRef.current
+            player.srcObject = new MediaStream([track])
+            player.play().catch(() => {
+              setCallError('The browser blocked audio playback. Click “Enable audio” to hear the assistant.')
+            })
+          },
+          onUserInput: (data) => {
+            if (!data?.text) return
+            const id = data.final ? `user-${data.timestamp || Date.now()}` : 'user-live'
+            addTranscriptLine({ id, speaker: 'You', text: data.text, pending: !data.final })
+            if (data.final) {
+              setTranscript((current) => current.filter((line) => line.id !== 'user-live'))
+            }
+          },
+          onBotOutput: (data) => {
+            if (!data?.text) return
+            addTranscriptLine({
+              id: `bot-${data.segment_id ?? data.text}`,
+              speaker: 'Clinic assistant',
+              text: data.text,
+              pending: data.spoken_status !== 'completed',
+            })
+          },
+        },
+      })
+      clientRef.current = client
+      await client.connect({
+        webrtcRequestParams: { endpoint: `${API_BASE}/api/offer` },
+      })
+    } catch (error) {
+      clientRef.current = null
+      setCallError(error.message || 'Could not start the call. Check microphone permission and backend status.')
+      setCallState('error')
+    }
+  }
+
+  const endCall = async () => {
+    const client = clientRef.current
+    clientRef.current = null
+    if (client) await client.disconnect()
+    if (remoteAudioRef.current) remoteAudioRef.current.srcObject = null
+    setCallState('idle')
+  }
+
+  const enableAudio = async () => {
+    try {
+      await remoteAudioRef.current?.play()
+      setCallError('')
+    } catch {
+      setCallError('Audio is still blocked. Check your browser tab’s sound and site permissions.')
+    }
+  }
+
+  const isCalling = callState === 'connecting' || callState === 'connected'
+  const callLabel = callState === 'connecting' ? 'Connecting…' : 'Start call'
+
   return (
     <main className="min-h-screen px-5 py-6 md:px-10 md:py-9">
       <div className="mx-auto max-w-7xl">
+        <audio ref={remoteAudioRef} autoPlay playsInline className="hidden" />
         <header className="flex items-center justify-between border-b border-stone-200 pb-5">
           <a className="brand flex items-center gap-3" href="/" aria-label="Voice Clinic home">
             <span className="brand-mark">V</span>
             <span>voice clinic</span>
           </a>
           <div className="flex items-center gap-2 text-xs font-medium uppercase tracking-[0.14em] text-stone-500">
-            <span className="status-dot" />
-            Local workspace
+            <span className={`status-dot ${dataState === 'ready' ? 'status-dot-ready' : ''}`} />
+            {dataState === 'ready' ? 'Clinic API connected' : dataState === 'error' ? 'API unavailable' : 'Connecting to API'}
           </div>
         </header>
 
@@ -34,18 +175,35 @@ function App() {
                 <p className="eyebrow">Voice assistant</p>
                 <h2 className="panel-title mt-2">Test a call</h2>
               </div>
-              <span className="pill">Not connected</span>
+              <span className="pill">{callState === 'connected' ? 'Connected' : callState === 'connecting' ? 'Connecting' : callState === 'error' ? 'Call error' : 'Ready'}</span>
             </div>
-            <p className="mt-3 max-w-sm text-sm leading-6 text-stone-500">Start a browser call to check availability, book or cancel an appointment.</p>
-            <div className="call-orb" aria-hidden="true"><span /></div>
-            <button className="primary-button" type="button" disabled>Start call <span aria-hidden="true">→</span></button>
-            <p className="mt-3 text-center text-xs text-stone-400">Call controls will be enabled when the voice service is connected.</p>
+            <p className="mt-3 max-w-sm text-sm leading-6 text-stone-500">Check availability, book an appointment, or cancel a booking by voice.</p>
+            <div className={`call-orb ${callState === 'connected' ? 'call-orb-live' : ''}`} aria-hidden="true"><span /></div>
+            {callState === 'connected' ? (
+              <button className="end-button" type="button" onClick={endCall}>End call <span aria-hidden="true">×</span></button>
+            ) : (
+              <button className="primary-button" type="button" onClick={startCall} disabled={isCalling || dataState !== 'ready'}>
+                {callLabel} <span aria-hidden="true">→</span>
+              </button>
+            )}
+            {callError && <p className="mt-3 rounded-md bg-rose-50 px-3 py-2 text-xs text-rose-700" role="alert">{callError}</p>}
+            {callError.includes('Enable audio') && <button className="mt-2 text-sm font-medium text-teal-800 underline" type="button" onClick={enableAudio}>Enable audio</button>}
             <div className="transcript mt-7">
               <div className="flex items-center justify-between border-b border-stone-200 pb-3">
                 <h3 className="section-title">Live transcript</h3>
-                <span className="text-xs text-stone-400">Waiting for call</span>
+                <span className="text-xs text-stone-400">{callState === 'connected' ? 'Live' : 'Waiting for call'}</span>
               </div>
-              <div className="transcript-empty">Transcript will appear here during the call.</div>
+              {transcript.length ? (
+                <div className="transcript-lines" aria-live="polite">
+                  {transcript.map((line) => (
+                    <p className="transcript-line" key={line.id}>
+                      <span>{line.speaker}</span>{line.text}{line.pending ? '…' : ''}
+                    </p>
+                  ))}
+                </div>
+              ) : (
+                <div className="transcript-empty">Transcript will appear here during the call.</div>
+              )}
             </div>
           </article>
 
@@ -53,37 +211,66 @@ function App() {
             <article className="panel">
               <div className="flex items-center justify-between">
                 <div><p className="eyebrow">Care team</p><h2 className="panel-title mt-2">Doctors</h2></div>
-                <span className="count">03</span>
+                <span className="count">{dataState === 'ready' ? String(doctors.length).padStart(2, '0') : '—'}</span>
               </div>
+              {dataState === 'loading' ? <p className="panel-state">Loading doctors and availability…</p> : null}
+              {dataState === 'error' ? <p className="panel-state error-state">{dataError}</p> : null}
+              {dataState === 'ready' && doctors.length === 0 ? <p className="panel-state">No doctors are configured.</p> : null}
               <div className="doctor-list mt-5">
-                {doctors.map((doctor) => (
-                  <div className="doctor-row" key={doctor.name}>
-                    <span className={`avatar ${doctor.color}`}>{doctor.initials}</span>
-                    <div className="min-w-0 flex-1"><p className="truncate text-sm font-medium text-stone-800">{doctor.name}</p><p className="mt-1 text-xs text-stone-500">{doctor.specialty}</p></div>
-                    <span className="availability">—</span>
-                  </div>
-                ))}
+                {dataState === 'ready' && doctors.map((doctor, index) => {
+                  const openSlots = (doctor.slots || []).filter((slot) => !slot.booked).slice(0, 2)
+                  const colors = ['sage', 'blue', 'sand']
+                  return (
+                    <div className="doctor-row" key={doctor.id}>
+                      <span className={`avatar ${colors[index % colors.length]}`}>{doctor.name.split(' ').slice(-2).map((part) => part[0]).join('')}</span>
+                      <div className="min-w-0 flex-1">
+                        <p className="truncate text-sm font-medium text-stone-800">{doctor.name}</p>
+                        <p className="mt-1 text-xs text-stone-500">{doctor.speciality}</p>
+                        <p className="mt-2 text-xs leading-5 text-stone-500">
+                          {openSlots.length ? openSlots.map((slot) => `${shortDate(slot.date)} · ${slot.time}`).join('   /   ') : 'No open slots'}
+                        </p>
+                      </div>
+                      <span className="availability" aria-label={`${openSlots.length} upcoming slots shown`}>{openSlots.length ? '◦' : '—'}</span>
+                    </div>
+                  )
+                })}
               </div>
-              <p className="mt-4 border-t border-stone-100 pt-3 text-xs text-stone-400">Availability will load from the clinic API.</p>
             </article>
 
             <article className="panel appointments-panel">
               <div className="flex items-center justify-between">
                 <div><p className="eyebrow">Schedule</p><h2 className="panel-title mt-2">Appointments</h2></div>
-                <span className="count">00</span>
+                <span className="count">{dataState === 'ready' ? String(appointments.filter((item) => item.status === 'booked').length).padStart(2, '0') : '—'}</span>
               </div>
-              <div className="empty-state mt-5">
-                <span className="empty-icon" aria-hidden="true">＋</span>
-                <p className="mt-3 text-sm font-medium text-stone-700">No appointments yet</p>
-                <p className="mt-1 text-xs text-stone-400">New bookings will show up here.</p>
-              </div>
+              {dataState === 'error' ? <p className="panel-state error-state">{dataError}</p> : null}
+              {dataState === 'loading' ? <p className="panel-state">Loading appointments…</p> : null}
+              {dataState === 'ready' && appointments.length === 0 ? (
+                <div className="empty-state mt-5">
+                  <span className="empty-icon" aria-hidden="true">＋</span>
+                  <p className="mt-3 text-sm font-medium text-stone-700">No appointments yet</p>
+                  <p className="mt-1 text-xs text-stone-400">New bookings will show up here.</p>
+                </div>
+              ) : null}
+              {dataState === 'ready' && appointments.length > 0 ? (
+                <div className="appointment-list mt-5">
+                  {appointments.map((appointment) => (
+                    <div className="appointment-row" key={appointment.id}>
+                      <div className="min-w-0 flex-1">
+                        <p className="truncate text-sm font-medium text-stone-800">{appointment.patient_name || appointment.phone}</p>
+                        <p className="mt-1 text-xs text-stone-500">{appointment.doctor_name} · {shortDate(appointment.date)} · {appointment.time}</p>
+                      </div>
+                      <span className={`appointment-status ${appointment.status === 'booked' ? 'is-booked' : ''}`}>{appointment.status}</span>
+                    </div>
+                  ))}
+                </div>
+              ) : null}
             </article>
           </div>
         </section>
 
         <footer className="mt-8 flex flex-col justify-between gap-2 border-t border-stone-200 pt-4 text-xs text-stone-400 sm:flex-row">
           <span>Voice Clinic · Development preview</span>
-          <span>Data and calling connect in the next setup phases</span>
+          <span>Clinic state refreshes when appointments change</span>
         </footer>
       </div>
     </main>

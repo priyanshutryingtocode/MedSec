@@ -58,10 +58,20 @@ async def offer(
     background_tasks: BackgroundTasks,
 ):
     """Accept a browser WebRTC offer and start a Pipecat worker."""
-    if not os.getenv("ELEVENLABS_API_KEY") or not os.getenv("GOOGLE_API_KEY"):
+    voice_id = os.getenv("ELEVENLABS_VOICE_ID", "").strip()
+    if (
+        not os.getenv("ELEVENLABS_API_KEY")
+        or not os.getenv("GOOGLE_API_KEY")
+        or not voice_id
+        or voice_id.startswith("your-")
+    ):
         raise HTTPException(
             status_code=503,
-            detail="Configure ELEVENLABS_API_KEY and GOOGLE_API_KEY in backend/.env first.",
+            detail=(
+                "Configure ELEVENLABS_API_KEY, GOOGLE_API_KEY, and an eligible "
+                "ELEVENLABS_VOICE_ID in backend/.env. Free-tier API calls cannot "
+                "use Voice Library voices."
+            ),
         )
 
     async def start_bot(connection) -> None:

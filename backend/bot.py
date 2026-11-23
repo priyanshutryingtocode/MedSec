@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import re
 
+import aiohttp
 from loguru import logger
 from pipecat.audio.vad.silero import SileroVADAnalyzer
 from pipecat.frames.frames import LLMRunFrame
@@ -16,7 +17,7 @@ from pipecat.processors.aggregators.llm_response_universal import (
     LLMUserAggregatorParams,
 )
 from pipecat.services.elevenlabs.stt import ElevenLabsRealtimeSTTService
-from pipecat.services.elevenlabs.tts import ElevenLabsTTSService
+from pipecat.services.elevenlabs.tts import ElevenLabsHttpTTSService
 from pipecat.services.google.llm import GoogleLLMService
 from pipecat.services.llm_service import FunctionCallParams
 from pipecat.transports.base_transport import TransportParams
@@ -210,10 +211,38 @@ async def run_bot(
 ) -> None:
     """Create and run one voice pipeline for a connected browser caller."""
     api_key = os.getenv("ELEVENLABS_API_KEY")
+    voice_id = os.getenv("ELEVENLABS_VOICE_ID", "").strip()
     google_api_key = os.getenv("GOOGLE_API_KEY")
-    if not api_key or not google_api_key:
-        logger.error("ELEVENLABS_API_KEY and GOOGLE_API_KEY must be configured")
+    if not api_key or not google_api_key or not voice_id or voice_id.startswith("your-"):
+        logger.error(
+            "ELEVENLABS_API_KEY, GOOGLE_API_KEY, and an eligible ELEVENLABS_VOICE_ID must be configured"
+        )
         return
+
+    # Use HTTP TTS so a WebSocket context close cannot race ElevenLabs' first
+    # audio chunk and silently finish the greeting with no audio.
+    async with aiohttp.ClientSession() as http_session:
+        await _run_bot_pipeline(
+            webrtc_connection,
+            booking_store,
+            event_broker,
+            api_key,
+            voice_id,
+            google_api_key,
+            http_session,
+        )
+
+
+async def _run_bot_pipeline(
+    webrtc_connection,
+    booking_store: BookingStore,
+    event_broker: EventBroker,
+    api_key: str,
+    voice_id: str,
+    google_api_key: str,
+    http_session: aiohttp.ClientSession,
+) -> None:
+    """Run one pipeline while its HTTP TTS session remains open."""
 
     transport = SmallWebRTCTransport(
         webrtc_connection=webrtc_connection,
@@ -234,10 +263,11 @@ async def run_bot(
             max_tokens=256,
         ),
     )
-    tts = ElevenLabsTTSService(
+    tts = ElevenLabsHttpTTSService(
         api_key=api_key,
-        settings=ElevenLabsTTSService.Settings(
-            voice=os.getenv("ELEVENLABS_VOICE_ID", "21m00Tcm4TlvDq8ikWAM"),
+        aiohttp_session=http_session,
+        settings=ElevenLabsHttpTTSService.Settings(
+            voice=voice_id,
             model="eleven_flash_v2_5",
         ),
     )

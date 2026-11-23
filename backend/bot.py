@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 
 from loguru import logger
 from pipecat.audio.vad.silero import SileroVADAnalyzer
@@ -17,21 +18,196 @@ from pipecat.processors.aggregators.llm_response_universal import (
 from pipecat.services.elevenlabs.stt import ElevenLabsRealtimeSTTService
 from pipecat.services.elevenlabs.tts import ElevenLabsTTSService
 from pipecat.services.google.llm import GoogleLLMService
+from pipecat.services.llm_service import FunctionCallParams
 from pipecat.transports.base_transport import TransportParams
 from pipecat.transports.smallwebrtc.transport import SmallWebRTCTransport
 from pipecat.workers.runner import WorkerRunner
+from events import EventBroker
+from store import BookingStore
 
 
 SYSTEM_INSTRUCTION = """You are the voice assistant for a doctor's clinic.
 Speak naturally and briefly, as if on a phone call. Do not use markdown, lists,
-or symbols. Greet the caller and ask how you can help. For now, answer general
-greetings and explain that appointment booking will be available shortly.
-Never provide medical advice. If asked for a diagnosis or treatment, direct the
-caller to speak with a clinician.
+or symbols. Greet the caller and ask whether they want to check availability,
+book an appointment, or cancel one. Never provide medical advice. If asked for
+a diagnosis or treatment, direct the caller to speak with a clinician.
+
+Use only the booking tools for doctors, availability, bookings, and cancellations.
+Never invent a doctor, date, time, appointment, or slot. Offer no more than three
+available slots at a time. Confirm the doctor, date, and time before booking.
+
+The caller is identified only by the phone number they say aloud. Before you
+call book_appointment or cancel_appointment, say the phone number back one digit
+at a time using spoken digit words, then ask if you heard it correctly. Wait for
+a clear affirmative answer from the caller. If they correct the number, repeat
+the complete number and ask again. Do not treat silence, uncertainty, or a
+correction as confirmation. Never use a number inferred from caller ID.
+After booking or cancellation, state the result briefly and end politely.
 """
 
 
-async def run_bot(webrtc_connection) -> None:
+def _message_value(message, key: str, default=None):
+    if isinstance(message, dict):
+        return message.get(key, default)
+    return getattr(message, key, default)
+
+
+def _message_text(message) -> str:
+    """Extract readable text from one Pipecat context message."""
+    content = _message_value(message, "content", "")
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return " ".join(
+            item.get("text", "") for item in content if isinstance(item, dict)
+        )
+    return ""
+
+
+def _phone_confirmation_is_clear(context, phone_number: str) -> bool:
+    """Require a digit-by-digit read-back followed by an explicit yes."""
+    messages = getattr(context, "messages", [])
+    if len(messages) < 2:
+        return False
+
+    # The LLM may already have appended its tool-call message after the caller's
+    # confirmation, so find the latest user turn and its preceding assistant turn.
+    latest_user_index = next(
+        (index for index in range(len(messages) - 1, -1, -1)
+         if _message_value(messages[index], "role") == "user"),
+        None,
+    )
+    if latest_user_index is None:
+        return False
+    preceding_assistant = next(
+        (messages[index] for index in range(latest_user_index - 1, -1, -1)
+         if _message_value(messages[index], "role") == "assistant"),
+        None,
+    )
+    latest_user = messages[latest_user_index]
+    if preceding_assistant is None:
+        return False
+
+    affirmative = re.sub(r"[^a-z']+", " ", _message_text(latest_user).casefold()).strip()
+    if affirmative not in {
+        "yes", "yeah", "yep", "correct", "that's right", "that is right",
+        "yes that's right", "yes that is right", "yes that's correct",
+        "yes correct", "yeah that's right", "yep that's right",
+    }:
+        return False
+
+    assistant_text = re.sub(
+        r"[^a-z0-9']+", " ", _message_text(preceding_assistant).casefold()
+    ).strip()
+    if not any(
+        question in assistant_text
+        for question in (
+            "is that right", "is that correct", "did i get that right",
+            "have i got that right", "did i hear that right",
+            "did i hear that correctly", "have i heard that correctly",
+        )
+    ):
+        return False
+
+    digit_words = {
+        "0": "zero", "1": "one", "2": "two", "3": "three", "4": "four",
+        "5": "five", "6": "six", "7": "seven", "8": "eight", "9": "nine",
+    }
+    spoken_digits = " ".join(digit_words[digit] for digit in phone_number if digit in digit_words)
+    return bool(spoken_digits) and spoken_digits in assistant_text
+
+
+def _make_booking_tools(booking_store: BookingStore, event_broker: EventBroker):
+    """Bind direct Pipecat tool functions to the shared clinic store."""
+
+    async def check_doctor_availability(
+        params: FunctionCallParams,
+        doctor_name: str | None = None,
+        speciality: str | None = None,
+        date: str | None = None,
+    ) -> None:
+        """Find open appointment slots for the clinic.
+
+        Args:
+            doctor_name: Optional full or partial doctor name to search for.
+            speciality: Optional medical speciality, such as cardiology.
+            date: Optional appointment date in YYYY-MM-DD format.
+        """
+        try:
+            available = booking_store.get_availability(
+                doctor=doctor_name,
+                speciality=speciality,
+                date=date,
+            )
+            result = {
+                "available_slots": available[:3],
+                "total_available": len(available),
+                "more_available": len(available) > 3,
+            }
+            if not available:
+                result["message"] = "No open slots matched those filters."
+            elif len(available) > 3:
+                result["message"] = "Only the first three open slots are included. Ask for a narrower search to see others."
+        except ValueError as error:
+            result = {"error": str(error)}
+        await params.result_callback(result)
+
+    async def book_appointment(
+        params: FunctionCallParams,
+        slot_id: str,
+        phone_number: str,
+        patient_name: str | None = None,
+    ) -> None:
+        """Book an open slot after caller details and phone are confirmed.
+
+        Args:
+            slot_id: Slot identifier returned by check_doctor_availability.
+            phone_number: Phone number spoken and explicitly confirmed by caller.
+            patient_name: Optional patient name given by the caller.
+        """
+        try:
+            if not _phone_confirmation_is_clear(params.context, phone_number):
+                result = {
+                    "error": "Phone number confirmation is required. Read the number digit by digit, ask if it is correct, and wait for a clear yes before booking."
+                }
+            else:
+                appointment = booking_store.book(slot_id, phone_number, patient_name)
+                await event_broker.publish("appointment_booked", appointment)
+                result = {"appointment": appointment}
+        except ValueError as error:
+            result = {"error": str(error)}
+        await params.result_callback(result)
+
+    async def cancel_appointment(
+        params: FunctionCallParams,
+        phone_number: str,
+    ) -> None:
+        """Cancel the caller's active appointment after phone confirmation.
+
+        Args:
+            phone_number: Phone number spoken and explicitly confirmed by caller.
+        """
+        try:
+            if not _phone_confirmation_is_clear(params.context, phone_number):
+                result = {
+                    "error": "Phone number confirmation is required. Read the number digit by digit, ask if it is correct, and wait for a clear yes before cancelling."
+                }
+            else:
+                appointment = booking_store.cancel(phone_number)
+                await event_broker.publish("appointment_cancelled", appointment)
+                result = {"appointment": appointment}
+        except ValueError as error:
+            result = {"error": str(error)}
+        await params.result_callback(result)
+
+    return [check_doctor_availability, book_appointment, cancel_appointment]
+
+
+async def run_bot(
+    webrtc_connection,
+    booking_store: BookingStore,
+    event_broker: EventBroker,
+) -> None:
     """Create and run one voice pipeline for a connected browser caller."""
     api_key = os.getenv("ELEVENLABS_API_KEY")
     google_api_key = os.getenv("GOOGLE_API_KEY")
@@ -66,7 +242,7 @@ async def run_bot(webrtc_connection) -> None:
         ),
     )
 
-    context = LLMContext()
+    context = LLMContext(tools=_make_booking_tools(booking_store, event_broker))
     context_aggregators = LLMContextAggregatorPair(
         context,
         user_params=LLMUserAggregatorParams(vad_analyzer=SileroVADAnalyzer()),

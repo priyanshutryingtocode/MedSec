@@ -1,6 +1,7 @@
 """FastAPI endpoints for clinic data and browser voice sessions."""
 
 import os
+import json
 from contextlib import asynccontextmanager
 from datetime import date
 from pathlib import Path
@@ -8,7 +9,7 @@ from pathlib import Path
 from dotenv import load_dotenv
 from fastapi import BackgroundTasks, FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from pipecat.transports.smallwebrtc.request_handler import (
     SmallWebRTCPatchRequest,
     SmallWebRTCRequest,
@@ -18,9 +19,11 @@ from pipecat.transports.smallwebrtc.request_handler import (
 load_dotenv(Path(__file__).parent / ".env")
 
 from bot import run_bot
+from events import EventBroker
 from store import BookingStore
 
 small_webrtc_handler = SmallWebRTCRequestHandler()
+event_broker = EventBroker()
 
 
 @asynccontextmanager
@@ -62,7 +65,7 @@ async def offer(
         )
 
     async def start_bot(connection) -> None:
-        background_tasks.add_task(run_bot, connection)
+        background_tasks.add_task(run_bot, connection, booking_store, event_broker)
 
     return await small_webrtc_handler.handle_web_request(
         request=request,
@@ -101,6 +104,24 @@ async def get_availability(
 async def list_appointments() -> list[dict]:
     """List booked and cancelled appointments."""
     return booking_store.list_appointments()
+
+
+@app.get("/api/events")
+async def stream_events() -> StreamingResponse:
+    """Stream booking and cancellation events to dashboard clients."""
+    async def event_stream():
+        async for event in event_broker.subscribe():
+            if event is None:
+                yield ": keep-alive\n\n"
+                continue
+            data = json.dumps(event["data"], separators=(",", ":"))
+            yield f"event: {event['type']}\ndata: {data}\n\n"
+
+    return StreamingResponse(
+        event_stream(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
 
 
 @app.exception_handler(ValueError)

@@ -1,0 +1,27 @@
+[
+  {
+    "id": "dr-asha-mehta",
+    "name": "Dr. Asha Mehta",
+    "speciality": "Cardiology"
+  },
+  {
+    "id": "dr-rohan-kapoor",
+    "name": "Dr. Rohan Kapoor",
+    "speciality": "Dermatology"
+  },
+  {
+    "id": "dr-neha-shah",
+    "name": "Dr. Neha Shah",
+    "speciality": "General Medicine"
+  },
+  {
+    "id": "dr-amit-iyer",
+    "name": "Dr. Amit Iyer",
+    "speciality": "Orthopedics"
+  },
+  {
+    "id": "dr-farah-khan",
+    "name": "Dr. Farah Khan",
+    "speciality": "Pediatrics"
+  }
+]

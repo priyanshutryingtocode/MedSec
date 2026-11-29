@@ -1,25 +1,25 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
-import { PipecatClient } from '@pipecat-ai/client-js'
-import { SmallWebRTCTransport } from '@pipecat-ai/small-webrtc-transport'
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
 
+const CallRoom = lazy(() => import('./CallRoom.jsx'))
 const API_BASE = import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000'
 
-function shortDate(value) {
-  if (!value) return ''
-  return new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' }).format(
-    new Date(`${value}T00:00:00`),
-  )
-}
-
-function localDateKey(date = new Date()) {
+function dateKey(date = new Date()) {
   const local = new Date(date.getTime() - date.getTimezoneOffset() * 60_000)
   return local.toISOString().slice(0, 10)
 }
 
-function elapsedLabel(totalSeconds) {
-  const minutes = Math.floor(totalSeconds / 60).toString().padStart(2, '0')
-  const seconds = (totalSeconds % 60).toString().padStart(2, '0')
-  return `${minutes}:${seconds}`
+function formatDate(value) {
+  if (!value) return ''
+  return new Intl.DateTimeFormat(undefined, { weekday: 'short', month: 'short', day: 'numeric' })
+    .format(new Date(`${value}T00:00:00`))
+}
+
+function SearchIcon() {
+  return <svg aria-hidden="true" viewBox="0 0 20 20"><circle cx="8.7" cy="8.7" r="5.7" /><path d="m13 13 4 4" /></svg>
+}
+
+function ArrowIcon() {
+  return <svg aria-hidden="true" viewBox="0 0 20 20"><path d="M3 10h13M10 4l6 6-6 6" /></svg>
 }
 
 function App() {
@@ -31,17 +31,67 @@ function App() {
   const [callError, setCallError] = useState('')
   const [transcript, setTranscript] = useState([])
   const [muted, setMuted] = useState(false)
+  const [assistantSpeaking, setAssistantSpeaking] = useState(false)
+  const [visualizerVersion, setVisualizerVersion] = useState(0)
   const [callSeconds, setCallSeconds] = useState(0)
   const [appointmentQuery, setAppointmentQuery] = useState('')
   const [appointmentStatus, setAppointmentStatus] = useState('booked')
+
   const clientRef = useRef(null)
   const remoteAudioRef = useRef(null)
+  const callRoomRef = useRef(null)
+  const transcriptBodyRef = useRef(null)
+  const voiceOrbRef = useRef(null)
+  const audioContextRef = useRef(null)
+  const botAnalyserRef = useRef(null)
+  const micAnalyserRef = useRef(null)
+  const micSourceRef = useRef(null)
+  const visualizerFrameRef = useRef(null)
 
-  useEffect(() => {
-    if (callState !== 'connected') return undefined
-    const timer = window.setInterval(() => setCallSeconds((seconds) => seconds + 1), 1000)
-    return () => window.clearInterval(timer)
-  }, [callState])
+  const ensureAudioGraph = async () => {
+    const player = remoteAudioRef.current
+    const AudioContextClass = window.AudioContext || window.webkitAudioContext
+    if (!player || !AudioContextClass) return
+    if (!audioContextRef.current) {
+      const context = new AudioContextClass()
+      const source = context.createMediaElementSource(player)
+      const analyser = context.createAnalyser()
+      analyser.fftSize = 128
+      source.connect(analyser)
+      analyser.connect(context.destination)
+      audioContextRef.current = context
+      botAnalyserRef.current = analyser
+    }
+    if (audioContextRef.current.state === 'suspended') await audioContextRef.current.resume()
+  }
+
+  const attachMicVisualizer = (track) => {
+    const context = audioContextRef.current
+    if (!context) return
+    micSourceRef.current?.disconnect()
+    const source = context.createMediaStreamSource(new MediaStream([track]))
+    const analyser = context.createAnalyser()
+    analyser.fftSize = 128
+    source.connect(analyser)
+    micSourceRef.current = source
+    micAnalyserRef.current = analyser
+  }
+
+  const callRoomOpen = callState === 'connecting' || callState === 'connected' || callState === 'error'
+  const isCalling = callState === 'connecting' || callState === 'connected'
+  const today = dateKey()
+  const bookedAppointments = appointments.filter((item) => item.status === 'booked' && item.date >= today)
+  const todaysAppointments = bookedAppointments.filter((item) => item.date === today)
+  const openSlotCount = doctors.reduce(
+    (total, doctor) => total + (doctor.slots || []).filter((slot) => !slot.booked && slot.date >= today).length,
+    0,
+  )
+  const visibleAppointments = appointments.filter((item) => {
+    if (appointmentStatus !== 'all' && item.status !== appointmentStatus) return false
+    if (appointmentStatus === 'booked' && item.date < today) return false
+    const searchable = `${item.patient_name || ''} ${item.phone || ''} ${item.doctor_name || ''}`.toLocaleLowerCase()
+    return searchable.includes(appointmentQuery.trim().toLocaleLowerCase())
+  })
 
   const refreshDashboard = useCallback(async () => {
     try {
@@ -69,25 +119,72 @@ function App() {
   useEffect(() => {
     refreshDashboard()
     const events = new EventSource(`${API_BASE}/api/events`)
-    const refreshAfterChange = () => refreshDashboard()
-    events.addEventListener('appointment_booked', refreshAfterChange)
-    events.addEventListener('appointment_cancelled', refreshAfterChange)
+    events.addEventListener('appointment_booked', refreshDashboard)
+    events.addEventListener('appointment_cancelled', refreshDashboard)
     return () => events.close()
   }, [refreshDashboard])
 
+  useEffect(() => {
+    if (!callRoomOpen || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return undefined
+    const analysers = [micAnalyserRef.current, botAnalyserRef.current].filter(Boolean)
+    if (!analysers.length) return undefined
+    const buffers = analysers.map((analyser) => new Uint8Array(analyser.fftSize))
+    let lastWrite = 0
+    const sample = (timestamp) => {
+      let level = 0
+      analysers.forEach((analyser, index) => {
+        analyser.getByteTimeDomainData(buffers[index])
+        const rms = Math.sqrt(buffers[index].reduce((sum, value) => sum + ((value - 128) / 128) ** 2, 0) / buffers[index].length)
+        level = Math.max(level, Math.min(1, rms * 3.2))
+      })
+      if (timestamp - lastWrite > 55 && voiceOrbRef.current) {
+        voiceOrbRef.current.style.setProperty('--voice-glow', `${Math.round(20 + level * 48)}px`)
+        voiceOrbRef.current.style.setProperty('--voice-scale', (1 + level * 0.1).toFixed(3))
+        lastWrite = timestamp
+      }
+      visualizerFrameRef.current = window.requestAnimationFrame(sample)
+    }
+    visualizerFrameRef.current = window.requestAnimationFrame(sample)
+    return () => {
+      if (visualizerFrameRef.current) window.cancelAnimationFrame(visualizerFrameRef.current)
+      voiceOrbRef.current?.style.setProperty('--voice-glow', '20px')
+      voiceOrbRef.current?.style.setProperty('--voice-scale', '1')
+    }
+  }, [callRoomOpen, callState, visualizerVersion])
+
+  useEffect(() => {
+    if (callState !== 'connected') return undefined
+    const timer = window.setInterval(() => setCallSeconds((seconds) => seconds + 1), 1000)
+    return () => window.clearInterval(timer)
+  }, [callState])
+
+  useEffect(() => {
+    if (transcriptBodyRef.current) {
+      transcriptBodyRef.current.scrollTop = transcriptBodyRef.current.scrollHeight
+    }
+  }, [transcript])
+
   const addTranscriptLine = useCallback((line) => {
     setTranscript((current) => {
-      const existingIndex = current.findIndex((item) => item.id === line.id)
-      if (existingIndex === -1) return [...current, line]
-      return current.map((item, index) => index === existingIndex ? { ...item, ...line } : item)
+      const index = current.findIndex((item) => item.id === line.id)
+      if (index < 0) return [...current, line]
+      return current.map((item, itemIndex) => itemIndex === index ? { ...item, ...line } : item)
     })
   }, [])
 
   const startCall = async () => {
     setCallError('')
     setCallState('connecting')
+    setCallSeconds(0)
+    setAssistantSpeaking(false)
     setTranscript([])
     try {
+      const audioSetup = ensureAudioGraph().catch(() => {})
+      const [{ PipecatClient }, { SmallWebRTCTransport }] = await Promise.all([
+        import('@pipecat-ai/client-js'),
+        import('@pipecat-ai/small-webrtc-transport'),
+        audioSetup,
+      ])
       const client = new PipecatClient({
         transport: new SmallWebRTCTransport(),
         enableCam: false,
@@ -101,11 +198,18 @@ function App() {
           onDisconnected: () => {
             clientRef.current = null
             setMuted(false)
+            setAssistantSpeaking(false)
+            if (remoteAudioRef.current) remoteAudioRef.current.srcObject = null
+            micSourceRef.current?.disconnect()
+            micSourceRef.current = null
+            micAnalyserRef.current = null
+            audioContextRef.current?.suspend().catch(() => {})
             setCallState('idle')
           },
+          onBotStartedSpeaking: () => setAssistantSpeaking(true),
+          onBotStoppedSpeaking: () => setAssistantSpeaking(false),
           onError: (message) => {
-            const detail = message?.data?.error || message?.data?.message || 'The voice call failed.'
-            setCallError(detail)
+            setCallError(message?.data?.error || message?.data?.message || 'The voice call failed.')
             setCallState('error')
           },
           onDeviceError: (error) => {
@@ -113,11 +217,20 @@ function App() {
             setCallState('error')
           },
           onTrackStarted: (track, participant) => {
-            // Pipecat reports local and remote tracks. Only play the bot's audio.
-            if (participant?.local || track.kind !== 'audio' || !remoteAudioRef.current) return
+            if (track.kind !== 'audio') return
+            if (participant?.local) {
+              attachMicVisualizer(track)
+              setVisualizerVersion((version) => version + 1)
+              return
+            }
+            if (!remoteAudioRef.current) return
             const player = remoteAudioRef.current
             player.srcObject = new MediaStream([track])
-            player.play().catch(() => {
+            player.play().then(() => {
+              if (audioContextRef.current?.state === 'suspended') {
+                setCallError('Audio is waiting for browser permission. Click “Enable audio” to hear the assistant.')
+              }
+            }).catch(() => {
               setCallError('The browser blocked audio playback. Click “Enable audio” to hear the assistant.')
             })
           },
@@ -125,9 +238,7 @@ function App() {
             if (!data?.text) return
             const id = data.final ? `user-${data.timestamp || Date.now()}` : 'user-live'
             addTranscriptLine({ id, speaker: 'You', text: data.text, pending: !data.final })
-            if (data.final) {
-              setTranscript((current) => current.filter((line) => line.id !== 'user-live'))
-            }
+            if (data.final) setTranscript((current) => current.filter((line) => line.id !== 'user-live'))
           },
           onBotOutput: (data) => {
             if (!data?.text) return
@@ -141,9 +252,7 @@ function App() {
         },
       })
       clientRef.current = client
-      await client.connect({
-        webrtcRequestParams: { endpoint: `${API_BASE}/api/offer` },
-      })
+      await client.connect({ webrtcRequestParams: { endpoint: `${API_BASE}/api/offer` } })
     } catch (error) {
       clientRef.current = null
       setCallError(error.message || 'Could not start the call. Check microphone permission and backend status.')
@@ -156,6 +265,11 @@ function App() {
     clientRef.current = null
     if (client) await client.disconnect()
     if (remoteAudioRef.current) remoteAudioRef.current.srcObject = null
+    micSourceRef.current?.disconnect()
+    micSourceRef.current = null
+    micAnalyserRef.current = null
+    audioContextRef.current?.suspend().catch(() => {})
+    setAssistantSpeaking(false)
     setCallState('idle')
     setMuted(false)
   }
@@ -168,6 +282,7 @@ function App() {
 
   const enableAudio = async () => {
     try {
+      await ensureAudioGraph()
       await remoteAudioRef.current?.play()
       setCallError('')
     } catch {
@@ -175,174 +290,149 @@ function App() {
     }
   }
 
-  const isCalling = callState === 'connecting' || callState === 'connected'
-  const callLabel = callState === 'connecting' ? 'Connecting…' : 'Start call'
-  const today = localDateKey()
-  const bookedAppointments = appointments.filter((appointment) => appointment.status === 'booked' && appointment.date >= today)
-  const todaysAppointments = bookedAppointments.filter((appointment) => appointment.date === today)
-  const openSlotCount = doctors.reduce(
-    (total, doctor) => total + (doctor.slots || []).filter((slot) => !slot.booked && slot.date >= today).length,
-    0,
-  )
-  const visibleAppointments = appointments.filter((appointment) => {
-    if (appointmentStatus !== 'all' && appointment.status !== appointmentStatus) return false
-    if (appointmentStatus === 'booked' && appointment.date < today) return false
-    const searchable = `${appointment.patient_name || ''} ${appointment.phone || ''} ${appointment.doctor_name || ''}`.toLocaleLowerCase()
-    return searchable.includes(appointmentQuery.trim().toLocaleLowerCase())
-  })
+  const handleRoomCancel = (event) => {
+    event.preventDefault()
+    endCall()
+  }
+
+  const statusLabel = dataState === 'ready' ? 'Live data' : dataState === 'error' ? 'Connection issue' : 'Connecting'
+  const formattedToday = new Intl.DateTimeFormat(undefined, { weekday: 'long', month: 'long', day: 'numeric' }).format(new Date())
+  const callStatus = callState === 'connected' ? 'On a call' : callState === 'connecting' ? 'Connecting' : callState === 'error' ? 'Needs attention' : 'Ready when you are'
 
   return (
-    <main className="app-shell min-h-screen px-5 py-6 md:px-10 md:py-9">
-      <div className="mx-auto max-w-7xl">
-        <audio ref={remoteAudioRef} autoPlay playsInline className="hidden" />
-        <header className="masthead flex items-center justify-between border-b border-stone-200 pb-5">
-          <a className="brand flex items-center gap-3" href="/" aria-label="Voice Clinic home">
-            <span className="brand-mark" aria-hidden="true"><span /></span>
-            <span className="brand-name">kindred<span> / </span>clinic</span>
-          </a>
-          <div className="flex items-center gap-2 text-xs font-medium uppercase tracking-[0.14em] text-stone-500">
-            <span className={`status-dot ${dataState === 'ready' ? 'status-dot-ready' : ''}`} />
-            {dataState === 'ready' ? 'Clinic API connected' : dataState === 'error' ? 'API unavailable' : 'Connecting to API'}
-          </div>
-        </header>
+    <div className="site-shell">
+      <audio ref={remoteAudioRef} autoPlay playsInline className="audio-output" />
+      {callRoomOpen && (
+        <Suspense fallback={<div className="room-loading" role="status">Opening the voice room…</div>}>
+          <CallRoom
+            roomRef={callRoomRef}
+            voiceOrbRef={voiceOrbRef}
+            transcriptBodyRef={transcriptBodyRef}
+            callState={callState}
+            assistantSpeaking={assistantSpeaking}
+            muted={muted}
+            callSeconds={callSeconds}
+            callError={callError}
+            transcript={transcript}
+            onCancel={handleRoomCancel}
+            onMute={toggleMute}
+            onEnd={endCall}
+            onEnableAudio={enableAudio}
+          />
+        </Suspense>
+      )}
 
-        <section className="page-intro mt-10 flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
-          <div>
-            <p className="eyebrow"><span className="eyebrow-mark" /> The care desk <span className="intro-date">/ daily view</span></p>
-            <h1 className="mt-2 text-4xl font-semibold tracking-tight text-stone-900 md:text-5xl">A little more <em>care,</em><br className="desktop-break" /> a little less admin.</h1>
+      <header className="topbar">
+        <a className="wordmark" href="/" aria-label="Kindred Clinic home">
+          <span className="wordmark-symbol" aria-hidden="true"><i /><i /><i /></span>
+          <span>kindred <b>clinic</b></span>
+        </a>
+        <nav className="topnav" aria-label="Main navigation">
+          <a className="selected" href="#overview">Overview</a>
+          <a href="#appointments">Appointments</a>
+          <a href="#care-team">Care team</a>
+        </nav>
+        <div className="connection-state"><i className={dataState === 'ready' ? 'online' : dataState === 'error' ? 'offline' : ''} /><span>{statusLabel}</span></div>
+      </header>
+
+      <main id="overview" className="dashboard">
+        <section className="welcome-row">
+          <div className="welcome-copy">
+            <p className="date-line">{formattedToday} <span>·</span> Your clinic desk</p>
+            <h1>Thoughtful care,<br /><em>beautifully in sync.</em></h1>
+            <p className="welcome-note">A quieter view of the day, with your voice concierge close at hand.</p>
           </div>
-          <p className="intro-note max-w-sm text-sm leading-6 text-stone-500">Your front desk, in good hands. Listen in on the booking line and keep today’s clinic moving.</p>
+          <div className="daily-summary" aria-label="Today at the clinic">
+            <div><span>VISITS TODAY</span><strong>{dataState === 'ready' ? String(todaysAppointments.length).padStart(2, '0') : '—'}</strong></div>
+            <div><span>OPEN TIMES</span><strong>{dataState === 'ready' ? String(openSlotCount).padStart(2, '0') : '—'}</strong></div>
+          </div>
         </section>
 
-        <section className="desk-stats" aria-label="Clinic overview">
-          <div className="desk-stat"><span>Today’s visits</span><strong>{dataState === 'ready' ? String(todaysAppointments.length).padStart(2, '0') : '—'}</strong><small>scheduled for today</small></div>
-          <div className="desk-stat"><span>Upcoming bookings</span><strong>{dataState === 'ready' ? String(bookedAppointments.length).padStart(2, '0') : '—'}</strong><small>confirmed appointments</small></div>
-          <div className="desk-stat"><span>Open times</span><strong>{dataState === 'ready' ? String(openSlotCount).padStart(2, '0') : '—'}</strong><small>across the care team</small></div>
-          <div className="desk-date"><span>LOCAL DATE</span><strong>{new Intl.DateTimeFormat(undefined, { weekday: 'short', month: 'long', day: 'numeric' }).format(new Date())}</strong></div>
-        </section>
-
-        <section className="dashboard-grid mt-8">
-          <article className="panel call-panel">
-            <div className="flex items-start justify-between">
-              <div>
-                <p className="eyebrow"><span className="eyebrow-mark" /> The front desk</p>
-                <h2 className="panel-title mt-2">Say hello.</h2>
-              </div>
-              <span className="pill">{callState === 'connected' ? 'Connected' : callState === 'connecting' ? 'Connecting' : callState === 'error' ? 'Call error' : 'Ready'}</span>
-            </div>
-            <p className="call-description mt-3 max-w-sm text-sm leading-6 text-stone-500">Ask about a doctor, find a time, or take care of an appointment. Just speak naturally.</p>
-            <div className={`call-orb ${callState === 'connected' ? 'call-orb-live' : ''}`} aria-hidden="true"><span /></div>
-            {callState === 'connected' ? (
-              <div className="call-controls">
-                <div className="call-live-label"><span className="call-live-dot" /> LIVE CALL <strong>{elapsedLabel(callSeconds)}</strong></div>
-                <div className="call-action-row">
-                  <button className={`mute-button ${muted ? 'is-muted' : ''}`} type="button" onClick={toggleMute} aria-pressed={muted}>{muted ? 'Unmute mic' : 'Mute mic'}</button>
-                  <button className="end-button" type="button" onClick={endCall}>End call <span aria-hidden="true">×</span></button>
-                </div>
-              </div>
-            ) : (
-              <button className="primary-button" type="button" onClick={startCall} disabled={isCalling || dataState !== 'ready'}>
-                {callLabel} <span aria-hidden="true">→</span>
+        <section className="main-grid">
+          <article className="voice-card">
+            <div className="voice-card-copy">
+              <div className="voice-status"><i className={callState === 'connected' ? 'is-live' : ''} />{callStatus}</div>
+              <h2>Your front desk,<br />in a familiar voice.</h2>
+              <p>Find a doctor, explore available times, or take care of an appointment by speaking naturally.</p>
+              {callError && callState === 'idle' && <p className="inline-error" role="alert">{callError}</p>}
+              <button className="voice-button" type="button" onClick={startCall} disabled={isCalling || dataState !== 'ready'}>
+                {callState === 'connecting' ? 'Preparing your call' : 'Start a voice call'}<ArrowIcon />
               </button>
-            )}
-            {callError && <p className="mt-3 rounded-md bg-rose-50 px-3 py-2 text-xs text-rose-700" role="alert">{callError}</p>}
-            {callError.includes('Enable audio') && <button className="mt-2 text-sm font-medium text-teal-800 underline" type="button" onClick={enableAudio}>Enable audio</button>}
-            <div className="transcript mt-7">
-              <div className="flex items-center justify-between border-b border-stone-200 pb-3">
-                <h3 className="section-title">Live transcript</h3>
-                <span className="text-xs text-stone-400">{callState === 'connected' ? 'Live' : 'Waiting for call'}</span>
-              </div>
-              {transcript.length ? (
-                <div className="transcript-lines" aria-live="polite">
-                  {transcript.map((line) => (
-                    <p className="transcript-line" key={line.id}>
-                      <span>{line.speaker}</span>{line.text}{line.pending ? '…' : ''}
-                    </p>
-                  ))}
-                </div>
-              ) : (
-                <div className="transcript-empty">Transcript will appear here during the call.</div>
-              )}
+              <span className="voice-caption">MICROPHONE ACCESS REQUIRED</span>
             </div>
+            <div className="still-life" aria-hidden="true">
+              <div className="still-platform" />
+              <div className="still-orbit orbit-outer" />
+              <div className="still-orbit orbit-inner" />
+              <div className="still-pearl"><i /></div>
+              <span className="still-label">VOICE<br />CONCIERGE</span>
+            </div>
+            <div className="voice-card-footer"><span>KINDRED CLINIC</span><span>YOUR DAY, IN GOOD HANDS</span></div>
           </article>
 
-          <div className="right-column">
-            <article className="panel">
-              <div className="flex items-center justify-between">
-                <div><p className="eyebrow"><span className="eyebrow-mark" /> Here for you</p><h2 className="panel-title mt-2">Your care team</h2></div>
-                <span className="count">{dataState === 'ready' ? String(doctors.length).padStart(2, '0') : '—'}</span>
-              </div>
-              {dataState === 'loading' ? <p className="panel-state">Loading doctors and availability…</p> : null}
-              {dataState === 'error' ? <p className="panel-state error-state">{dataError}</p> : null}
-              {dataState === 'ready' && doctors.length === 0 ? <p className="panel-state">No doctors are configured.</p> : null}
-              <div className="doctor-list mt-5">
-                {dataState === 'ready' && doctors.map((doctor, index) => {
-                  const openSlots = (doctor.slots || []).filter((slot) => !slot.booked && slot.date >= today).slice(0, 2)
-                  const colors = ['sage', 'blue', 'sand']
-                  return (
-                    <div className="doctor-row" key={doctor.id}>
-                      <span className={`avatar ${colors[index % colors.length]}`}>{doctor.name.split(' ').slice(-2).map((part) => part[0]).join('')}</span>
-                      <div className="min-w-0 flex-1">
-                        <p className="truncate text-sm font-medium text-stone-800">{doctor.name}</p>
-                        <p className="mt-1 text-xs text-stone-500">{doctor.speciality}</p>
-                        <p className="mt-2 text-xs leading-5 text-stone-500">
-                          {openSlots.length ? openSlots.map((slot) => `${shortDate(slot.date)} · ${slot.time}`).join('   /   ') : 'No open slots'}
-                        </p>
-                      </div>
-                      <span className="availability" aria-label={`${openSlots.length} upcoming slots shown`}>{openSlots.length ? '◦' : '—'}</span>
-                    </div>
-                  )
-                })}
-              </div>
-            </article>
+          <section id="appointments" className="appointments-panel" aria-labelledby="appointments-title">
+            <div className="section-heading">
+              <div><p className="section-label">THE DAILY SCHEDULE</p><h2 id="appointments-title">Appointments</h2></div>
+              <span className="section-count">{dataState === 'ready' ? String(bookedAppointments.length).padStart(2, '0') : '—'}</span>
+            </div>
 
-            <article className="panel appointments-panel">
-              <div className="flex items-center justify-between">
-                <div><p className="eyebrow"><span className="eyebrow-mark" /> On the calendar</p><h2 className="panel-title mt-2">Coming up</h2></div>
-                <span className="count">{dataState === 'ready' ? String(bookedAppointments.length).padStart(2, '0') : '—'}</span>
+            {dataState === 'error' && <p className="inline-error" role="alert">{dataError}</p>}
+            {dataState === 'loading' && <div className="schedule-skeleton" aria-label="Loading appointments"><i /><i /><i /></div>}
+
+            {dataState === 'ready' && appointments.length > 0 && (
+              <div className="appointment-tools">
+                <label className="search-field"><span className="visually-hidden">Search appointments</span><SearchIcon /><input value={appointmentQuery} onChange={(event) => setAppointmentQuery(event.target.value)} placeholder="Find a patient or doctor" /></label>
+                <label className="visually-hidden" htmlFor="appointment-status">Filter appointments</label>
+                <select id="appointment-status" value={appointmentStatus} onChange={(event) => setAppointmentStatus(event.target.value)}>
+                  <option value="booked">Upcoming</option><option value="cancelled">Cancelled</option><option value="all">All</option>
+                </select>
               </div>
-              {dataState === 'error' ? <p className="panel-state error-state">{dataError}</p> : null}
-              {dataState === 'loading' ? <p className="panel-state">Loading appointments…</p> : null}
-              {dataState === 'ready' && appointments.length > 0 ? (
-                <div className="appointment-tools">
-                  <label className="appointment-search"><span className="sr-only">Search appointments</span><span aria-hidden="true">⌕</span><input value={appointmentQuery} onChange={(event) => setAppointmentQuery(event.target.value)} placeholder="Search name, doctor or phone" /></label>
-                  <label className="sr-only" htmlFor="appointment-status">Filter appointments</label>
-                  <select id="appointment-status" value={appointmentStatus} onChange={(event) => setAppointmentStatus(event.target.value)}>
-                    <option value="booked">Upcoming</option><option value="cancelled">Cancelled</option><option value="all">All bookings</option>
-                  </select>
-                </div>
-              ) : null}
-              {dataState === 'ready' && appointments.length === 0 ? (
-                <div className="empty-state mt-5">
-                  <span className="empty-icon" aria-hidden="true">＋</span>
-                  <p className="mt-3 text-sm font-medium text-stone-700">No appointments yet</p>
-                  <p className="mt-1 text-xs text-stone-400">New bookings will show up here.</p>
-                </div>
-              ) : null}
-              {dataState === 'ready' && appointments.length > 0 ? (
-                <div className="appointment-list mt-5">
-                  {visibleAppointments.map((appointment) => (
-                    <div className="appointment-row" key={appointment.id}>
-                      <div className="min-w-0 flex-1">
-                        <p className="truncate text-sm font-medium text-stone-800">{appointment.patient_name || appointment.phone}</p>
-                        <p className="mt-1 text-xs text-stone-500">{appointment.doctor_name} · {shortDate(appointment.date)} · {appointment.time}</p>
-                      </div>
-                      <span className={`appointment-status ${appointment.status === 'booked' ? 'is-booked' : ''}`}>{appointment.status}</span>
-                    </div>
-                  ))}
-                  {visibleAppointments.length === 0 ? <p className="panel-state">No bookings match that search.</p> : null}
-                </div>
-              ) : null}
-            </article>
+            )}
+
+            {dataState === 'ready' && appointments.length === 0 && (
+              <div className="schedule-empty"><span className="empty-rule" /><strong>Your schedule is clear.</strong><p>New bookings will appear here as soon as they’re made.</p></div>
+            )}
+            {dataState === 'ready' && appointments.length > 0 && (
+              <div className="appointment-list">
+                {visibleAppointments.map((item) => (
+                  <article className="appointment-row" key={item.id}>
+                    <div className="appointment-date"><strong>{item.date ? new Date(`${item.date}T00:00:00`).getDate().toString().padStart(2, '0') : '—'}</strong><span>{item.date ? new Intl.DateTimeFormat(undefined, { month: 'short' }).format(new Date(`${item.date}T00:00:00`)).toUpperCase() : ''}</span></div>
+                    <div className="appointment-detail"><strong>{item.patient_name || item.phone}</strong><span>{item.doctor_name} <i /> {formatDate(item.date)} <i /> {item.time}</span></div>
+                    <span className={`appointment-state ${item.status === 'booked' ? 'booked' : ''}`}>{item.status}</span>
+                  </article>
+                ))}
+                {visibleAppointments.length === 0 && <p className="no-results">No appointments match that search.</p>}
+              </div>
+            )}
+          </section>
+        </section>
+
+        <section id="care-team" className="care-section" aria-labelledby="care-team-title">
+          <div className="section-heading care-heading">
+            <div><p className="section-label">HERE FOR YOUR PATIENTS</p><h2 id="care-team-title">The care team</h2></div>
+            <span className="care-total">{dataState === 'ready' ? `${doctors.length} clinicians` : ''}</span>
+          </div>
+          {dataState === 'error' && <p className="inline-error" role="alert">{dataError}</p>}
+          {dataState === 'loading' && <div className="doctor-skeleton" aria-label="Loading care team"><i /><i /><i /></div>}
+          {dataState === 'ready' && doctors.length === 0 && <p className="quiet-note">No clinicians are configured yet.</p>}
+          <div className="doctor-grid">
+            {dataState === 'ready' && doctors.map((doctor, index) => {
+              const openSlots = (doctor.slots || []).filter((slot) => !slot.booked && slot.date >= today).slice(0, 2)
+              const initials = doctor.name.split(' ').slice(-2).map((part) => part[0]).join('')
+              return (
+                <article className="doctor-item" key={doctor.id}>
+                  <div className={`doctor-monogram tone-${index % 4}`}>{initials}</div>
+                  <div className="doctor-info"><h3>{doctor.name}</h3><p>{doctor.speciality}</p><span>{openSlots.length ? `Next opening · ${formatDate(openSlots[0].date)}, ${openSlots[0].time}` : 'No upcoming openings'}</span></div>
+                  <i className={`availability-dot ${openSlots.length ? 'available' : ''}`} aria-label={openSlots.length ? 'Appointments available' : 'No appointments available'} />
+                </article>
+              )
+            })}
           </div>
         </section>
 
-        <footer className="mt-8 flex flex-col justify-between gap-2 border-t border-stone-200 pt-4 text-xs text-stone-400 sm:flex-row">
-          <span>Voice Clinic · Development preview</span>
-          <span>Clinic state refreshes when appointments change</span>
-        </footer>
-      </div>
-    </main>
+        <footer className="page-footer"><span>kindred clinic <i /> A local demonstration with synthetic data</span><span>Live schedule updates enabled</span></footer>
+      </main>
+    </div>
   )
 }
 

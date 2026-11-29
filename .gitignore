@@ -20,3 +20,5 @@ supabase
 # Frontend dependencies and build output (for later phases)
 node_modules/
 dist/
+plan.md
+plan_v2_expansion.md

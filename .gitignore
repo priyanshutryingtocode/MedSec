@@ -16,6 +16,7 @@ supabase
 .mypy_cache/
 .ruff_cache/
 *.log
+backend/evals/results/call_timings.jsonl
 
 # Frontend dependencies and build output (for later phases)
 node_modules/

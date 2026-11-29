@@ -23,6 +23,7 @@ from pipecat.services.google.llm import GoogleLLMService
 from pipecat.services.llm_service import FunctionCallParams
 from pipecat.transports.base_transport import TransportParams
 from pipecat.transports.smallwebrtc.transport import SmallWebRTCTransport
+from latency import CallLatency, LatencyProbe
 from pipecat.workers.runner import WorkerRunner
 from events import EventBroker
 from store import BookingStore
@@ -256,6 +257,7 @@ async def _run_bot_pipeline(
             audio_out_10ms_chunks=2,
         ),
     )
+    timing = CallLatency()
 
     stt = ElevenLabsRealtimeSTTService(api_key=api_key)
     llm = GoogleLLMService(
@@ -284,10 +286,14 @@ async def _run_bot_pipeline(
     pipeline = Pipeline(
         [
             transport.input(),
+            LatencyProbe("input", timing),
             stt,
+            LatencyProbe("stt", timing),
             context_aggregators.user(),
             llm,
+            LatencyProbe("llm", timing),
             tts,
+            LatencyProbe("tts", timing),
             transport.output(),
             context_aggregators.assistant(),
         ]
@@ -309,6 +315,7 @@ async def _run_bot_pipeline(
     @transport.event_handler("on_client_disconnected")
     async def on_client_disconnected(_transport, _connection) -> None:
         logger.info("Clinic voice client disconnected")
+        timing.save()
         await runner.cancel()
 
     await runner.add_workers(worker)

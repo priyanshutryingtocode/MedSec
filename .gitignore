@@ -9,6 +9,7 @@ venv/
 .env
 .env.*
 !.env.example
+supabase
 
 # Tooling and local state
 .pytest_cache/

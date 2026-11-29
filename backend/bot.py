@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import re
+import asyncio
 
 import aiohttp
 from loguru import logger
@@ -135,7 +136,8 @@ def _make_booking_tools(booking_store: BookingStore, event_broker: EventBroker):
             date: Optional appointment date in YYYY-MM-DD format.
         """
         try:
-            available = booking_store.get_availability(
+            available = await asyncio.to_thread(
+                booking_store.get_availability,
                 doctor=doctor_name,
                 speciality=speciality,
                 date=date,
@@ -172,7 +174,9 @@ def _make_booking_tools(booking_store: BookingStore, event_broker: EventBroker):
                     "error": "Phone number confirmation is required. Read the number digit by digit, ask if it is correct, and wait for a clear yes before booking."
                 }
             else:
-                appointment = booking_store.book(slot_id, phone_number, patient_name)
+                appointment = await asyncio.to_thread(
+                    booking_store.book, slot_id, phone_number, patient_name
+                )
                 await event_broker.publish("appointment_booked", appointment)
                 result = {"appointment": appointment}
         except ValueError as error:
@@ -194,7 +198,7 @@ def _make_booking_tools(booking_store: BookingStore, event_broker: EventBroker):
                     "error": "Phone number confirmation is required. Read the number digit by digit, ask if it is correct, and wait for a clear yes before cancelling."
                 }
             else:
-                appointment = booking_store.cancel(phone_number)
+                appointment = await asyncio.to_thread(booking_store.cancel, phone_number)
                 await event_broker.publish("appointment_cancelled", appointment)
                 result = {"appointment": appointment}
         except ValueError as error:

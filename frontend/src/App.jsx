@@ -11,6 +11,17 @@ function shortDate(value) {
   )
 }
 
+function localDateKey(date = new Date()) {
+  const local = new Date(date.getTime() - date.getTimezoneOffset() * 60_000)
+  return local.toISOString().slice(0, 10)
+}
+
+function elapsedLabel(totalSeconds) {
+  const minutes = Math.floor(totalSeconds / 60).toString().padStart(2, '0')
+  const seconds = (totalSeconds % 60).toString().padStart(2, '0')
+  return `${minutes}:${seconds}`
+}
+
 function App() {
   const [doctors, setDoctors] = useState([])
   const [appointments, setAppointments] = useState([])
@@ -19,8 +30,18 @@ function App() {
   const [callState, setCallState] = useState('idle')
   const [callError, setCallError] = useState('')
   const [transcript, setTranscript] = useState([])
+  const [muted, setMuted] = useState(false)
+  const [callSeconds, setCallSeconds] = useState(0)
+  const [appointmentQuery, setAppointmentQuery] = useState('')
+  const [appointmentStatus, setAppointmentStatus] = useState('booked')
   const clientRef = useRef(null)
   const remoteAudioRef = useRef(null)
+
+  useEffect(() => {
+    if (callState !== 'connected') return undefined
+    const timer = window.setInterval(() => setCallSeconds((seconds) => seconds + 1), 1000)
+    return () => window.clearInterval(timer)
+  }, [callState])
 
   const refreshDashboard = useCallback(async () => {
     try {
@@ -72,9 +93,14 @@ function App() {
         enableCam: false,
         enableMic: true,
         callbacks: {
-          onBotReady: () => setCallState('connected'),
+          onBotReady: () => {
+            setCallSeconds(0)
+            setMuted(false)
+            setCallState('connected')
+          },
           onDisconnected: () => {
             clientRef.current = null
+            setMuted(false)
             setCallState('idle')
           },
           onError: (message) => {
@@ -131,6 +157,13 @@ function App() {
     if (client) await client.disconnect()
     if (remoteAudioRef.current) remoteAudioRef.current.srcObject = null
     setCallState('idle')
+    setMuted(false)
+  }
+
+  const toggleMute = () => {
+    const nextMuted = !muted
+    clientRef.current?.enableMic(!nextMuted)
+    setMuted(nextMuted)
   }
 
   const enableAudio = async () => {
@@ -144,6 +177,19 @@ function App() {
 
   const isCalling = callState === 'connecting' || callState === 'connected'
   const callLabel = callState === 'connecting' ? 'Connecting…' : 'Start call'
+  const today = localDateKey()
+  const bookedAppointments = appointments.filter((appointment) => appointment.status === 'booked' && appointment.date >= today)
+  const todaysAppointments = bookedAppointments.filter((appointment) => appointment.date === today)
+  const openSlotCount = doctors.reduce(
+    (total, doctor) => total + (doctor.slots || []).filter((slot) => !slot.booked && slot.date >= today).length,
+    0,
+  )
+  const visibleAppointments = appointments.filter((appointment) => {
+    if (appointmentStatus !== 'all' && appointment.status !== appointmentStatus) return false
+    if (appointmentStatus === 'booked' && appointment.date < today) return false
+    const searchable = `${appointment.patient_name || ''} ${appointment.phone || ''} ${appointment.doctor_name || ''}`.toLocaleLowerCase()
+    return searchable.includes(appointmentQuery.trim().toLocaleLowerCase())
+  })
 
   return (
     <main className="app-shell min-h-screen px-5 py-6 md:px-10 md:py-9">
@@ -168,6 +214,13 @@ function App() {
           <p className="intro-note max-w-sm text-sm leading-6 text-stone-500">Your front desk, in good hands. Listen in on the booking line and keep today’s clinic moving.</p>
         </section>
 
+        <section className="desk-stats" aria-label="Clinic overview">
+          <div className="desk-stat"><span>Today’s visits</span><strong>{dataState === 'ready' ? String(todaysAppointments.length).padStart(2, '0') : '—'}</strong><small>scheduled for today</small></div>
+          <div className="desk-stat"><span>Upcoming bookings</span><strong>{dataState === 'ready' ? String(bookedAppointments.length).padStart(2, '0') : '—'}</strong><small>confirmed appointments</small></div>
+          <div className="desk-stat"><span>Open times</span><strong>{dataState === 'ready' ? String(openSlotCount).padStart(2, '0') : '—'}</strong><small>across the care team</small></div>
+          <div className="desk-date"><span>LOCAL DATE</span><strong>{new Intl.DateTimeFormat(undefined, { weekday: 'short', month: 'long', day: 'numeric' }).format(new Date())}</strong></div>
+        </section>
+
         <section className="dashboard-grid mt-8">
           <article className="panel call-panel">
             <div className="flex items-start justify-between">
@@ -180,7 +233,13 @@ function App() {
             <p className="call-description mt-3 max-w-sm text-sm leading-6 text-stone-500">Ask about a doctor, find a time, or take care of an appointment. Just speak naturally.</p>
             <div className={`call-orb ${callState === 'connected' ? 'call-orb-live' : ''}`} aria-hidden="true"><span /></div>
             {callState === 'connected' ? (
-              <button className="end-button" type="button" onClick={endCall}>End call <span aria-hidden="true">×</span></button>
+              <div className="call-controls">
+                <div className="call-live-label"><span className="call-live-dot" /> LIVE CALL <strong>{elapsedLabel(callSeconds)}</strong></div>
+                <div className="call-action-row">
+                  <button className={`mute-button ${muted ? 'is-muted' : ''}`} type="button" onClick={toggleMute} aria-pressed={muted}>{muted ? 'Unmute mic' : 'Mute mic'}</button>
+                  <button className="end-button" type="button" onClick={endCall}>End call <span aria-hidden="true">×</span></button>
+                </div>
+              </div>
             ) : (
               <button className="primary-button" type="button" onClick={startCall} disabled={isCalling || dataState !== 'ready'}>
                 {callLabel} <span aria-hidden="true">→</span>
@@ -218,7 +277,7 @@ function App() {
               {dataState === 'ready' && doctors.length === 0 ? <p className="panel-state">No doctors are configured.</p> : null}
               <div className="doctor-list mt-5">
                 {dataState === 'ready' && doctors.map((doctor, index) => {
-                  const openSlots = (doctor.slots || []).filter((slot) => !slot.booked).slice(0, 2)
+                  const openSlots = (doctor.slots || []).filter((slot) => !slot.booked && slot.date >= today).slice(0, 2)
                   const colors = ['sage', 'blue', 'sand']
                   return (
                     <div className="doctor-row" key={doctor.id}>
@@ -240,10 +299,19 @@ function App() {
             <article className="panel appointments-panel">
               <div className="flex items-center justify-between">
                 <div><p className="eyebrow"><span className="eyebrow-mark" /> On the calendar</p><h2 className="panel-title mt-2">Coming up</h2></div>
-                <span className="count">{dataState === 'ready' ? String(appointments.filter((item) => item.status === 'booked').length).padStart(2, '0') : '—'}</span>
+                <span className="count">{dataState === 'ready' ? String(bookedAppointments.length).padStart(2, '0') : '—'}</span>
               </div>
               {dataState === 'error' ? <p className="panel-state error-state">{dataError}</p> : null}
               {dataState === 'loading' ? <p className="panel-state">Loading appointments…</p> : null}
+              {dataState === 'ready' && appointments.length > 0 ? (
+                <div className="appointment-tools">
+                  <label className="appointment-search"><span className="sr-only">Search appointments</span><span aria-hidden="true">⌕</span><input value={appointmentQuery} onChange={(event) => setAppointmentQuery(event.target.value)} placeholder="Search name, doctor or phone" /></label>
+                  <label className="sr-only" htmlFor="appointment-status">Filter appointments</label>
+                  <select id="appointment-status" value={appointmentStatus} onChange={(event) => setAppointmentStatus(event.target.value)}>
+                    <option value="booked">Upcoming</option><option value="cancelled">Cancelled</option><option value="all">All bookings</option>
+                  </select>
+                </div>
+              ) : null}
               {dataState === 'ready' && appointments.length === 0 ? (
                 <div className="empty-state mt-5">
                   <span className="empty-icon" aria-hidden="true">＋</span>
@@ -253,7 +321,7 @@ function App() {
               ) : null}
               {dataState === 'ready' && appointments.length > 0 ? (
                 <div className="appointment-list mt-5">
-                  {appointments.map((appointment) => (
+                  {visibleAppointments.map((appointment) => (
                     <div className="appointment-row" key={appointment.id}>
                       <div className="min-w-0 flex-1">
                         <p className="truncate text-sm font-medium text-stone-800">{appointment.patient_name || appointment.phone}</p>
@@ -262,6 +330,7 @@ function App() {
                       <span className={`appointment-status ${appointment.status === 'booked' ? 'is-booked' : ''}`}>{appointment.status}</span>
                     </div>
                   ))}
+                  {visibleAppointments.length === 0 ? <p className="panel-state">No bookings match that search.</p> : null}
                 </div>
               ) : null}
             </article>

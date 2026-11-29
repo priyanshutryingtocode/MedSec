@@ -40,6 +40,13 @@ button:disabled { cursor: not-allowed; opacity: .55; }
 .page-intro h1 { margin-top: 14px; color: var(--ink); font-family: 'Newsreader', Georgia, serif; font-size: clamp(42px, 6vw, 72px); font-weight: 400; letter-spacing: -.055em; line-height: .99; }
 .page-intro h1 em { color: var(--green); font-weight: 400; }
 .intro-note { max-width: 300px; margin-bottom: 5px; color: #73796f; font-size: 13px; line-height: 1.8; }
+.desk-stats { display: grid; grid-template-columns: repeat(3, minmax(110px, 1fr)) minmax(170px, 1.35fr); gap: 0; margin-top: 19px; border: 1px solid #e2ded2; background: rgb(255 253 248 / 56%); }
+.desk-stat, .desk-date { display: flex; min-height: 92px; flex-direction: column; justify-content: center; padding: 13px 19px; }
+.desk-stat + .desk-stat, .desk-date { border-left: 1px solid #e6e2d8; }
+.desk-stat > span, .desk-date > span { color: #85887a; font-family: 'DM Mono', monospace; font-size: 9px; letter-spacing: .08em; text-transform: uppercase; }
+.desk-stat strong { margin-top: 3px; color: var(--green); font-family: 'Newsreader', Georgia, serif; font-size: 27px; font-weight: 400; line-height: 1; }
+.desk-stat small { margin-top: 4px; color: #a09f91; font-size: 10px; }
+.desk-date strong { margin-top: 8px; color: #3e5145; font-family: 'Newsreader', Georgia, serif; font-size: 18px; font-weight: 400; }
 .dashboard-grid { grid-template-columns: minmax(0, 1.08fr) minmax(330px, .92fr); gap: 18px; margin-top: 22px; align-items: stretch; }
 .right-column { gap: 18px; }
 .panel { border: 1px solid #e4e0d5; border-radius: 3px; background: var(--white); padding: 25px 27px; box-shadow: 0 8px 24px rgb(53 57 42 / 3%); }
@@ -59,6 +66,13 @@ button:disabled { cursor: not-allowed; opacity: .55; }
 .primary-button:hover:not(:disabled) { transform: translateY(-1px); background: #264a3a; }
 .end-button { background: #a55342; }
 .end-button:hover { background: #8d4437; }
+.call-controls { display: grid; gap: 10px; }
+.call-live-label { display: flex; align-items: center; gap: 8px; color: #7d8479; font-family: 'DM Mono', monospace; font-size: 9px; letter-spacing: .08em; }
+.call-live-label strong { margin-left: auto; color: var(--ink); font-size: 12px; font-weight: 500; font-variant-numeric: tabular-nums; }
+.call-live-dot { width: 7px; height: 7px; border-radius: 50%; background: #c96548; box-shadow: 0 0 0 3px #f4e2d9; }
+.call-action-row { display: grid; grid-template-columns: 1fr 1fr; gap: 9px; }
+.mute-button { border: 1px solid #dcded3; border-radius: 2px; background: #f8f7f0; color: #526253; font-size: 11px; font-weight: 600; }
+.mute-button:hover, .mute-button.is-muted { border-color: #c8785a; background: #f7ebe4; color: #9b5039; }
 .transcript { margin-top: 26px; border-top: 1px solid var(--line); padding-top: 15px; }
 .transcript > div:first-child { border-color: transparent; padding-bottom: 0; }
 .section-title { color: #435449; font-family: 'DM Mono', monospace; font-size: 9px; font-weight: 500; letter-spacing: .1em; text-transform: uppercase; }
@@ -85,6 +99,13 @@ button:disabled { cursor: not-allowed; opacity: .55; }
 .appointment-row { display: flex; align-items: center; gap: 12px; border-bottom: 1px solid #eeece4; padding: 13px 2px; }
 .appointment-status { border-radius: 2px; background: #f0e9df; padding: 5px 8px; color: #8a7865; font-family: 'DM Mono', monospace; font-size: 9px; letter-spacing: .05em; text-transform: uppercase; }
 .appointment-status.is-booked { background: #e5ebdf; color: #557252; }
+.appointment-tools { display: grid; grid-template-columns: 1fr auto; gap: 8px; margin-top: 17px; }
+.appointment-search { display: flex; min-width: 0; align-items: center; gap: 7px; border: 1px solid #e4e1d7; background: #fffefa; padding: 0 9px; color: #8b8b7e; }
+.appointment-search > span { font-family: 'Newsreader', Georgia, serif; font-size: 20px; }
+.appointment-search input { width: 100%; min-width: 0; border: 0; outline: 0; background: transparent; padding: 9px 0; color: var(--ink); font: inherit; font-size: 10px; }
+.appointment-search:focus-within { border-color: #8b9b86; box-shadow: 0 0 0 2px rgb(97 127 99 / 10%); }
+.appointment-tools select { border: 1px solid #e4e1d7; border-radius: 0; background: #fffefa; padding: 0 25px 0 9px; color: #657065; font-family: 'DM Mono', monospace; font-size: 9px; }
+.appointment-tools select:focus { outline: 2px solid rgb(97 127 99 / 25%); }
 footer { border-color: #d9d7cc; color: #85877a; font-family: 'DM Mono', monospace; font-size: 9px; letter-spacing: .04em; }
 .footer-dot { padding: 0 5px; color: var(--orange); }
 .footer-status { display: inline-block; width: 6px; height: 6px; margin-left: 5px; border-radius: 50%; background: #c68c66; }
@@ -95,12 +116,17 @@ footer { border-color: #d9d7cc; color: #85877a; font-family: 'DM Mono', monospac
   .page-intro h1 { font-size: clamp(42px, 11vw, 60px); }
   .intro-note { max-width: 350px; margin-top: 8px; }
   .dashboard-grid { grid-template-columns: 1fr; }
+  .desk-stats { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .desk-date { grid-column: 1 / -1; min-height: auto; border-top: 1px solid #e6e2d8; border-left: 0; }
+  .desk-stat, .desk-date { padding-right: 12px; padding-left: 12px; }
   .call-panel { min-height: 0; }
   .right-column { grid-template-columns: 1fr; }
 }
 @media (max-width: 420px) {
   .connection { max-width: 128px; font-size: 8px; }
   .panel { padding: 21px 19px; }
+  .appointment-tools { grid-template-columns: 1fr; }
+  .appointment-tools select { min-height: 36px; }
   .desktop-break { display: none; }
 }
 @media (prefers-reduced-motion: reduce) {

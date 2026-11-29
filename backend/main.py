@@ -2,6 +2,7 @@
 
 import os
 import json
+import asyncio
 from contextlib import asynccontextmanager
 from datetime import date
 from pathlib import Path
@@ -28,7 +29,8 @@ event_broker = EventBroker()
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    """Release WebRTC connections when the API shuts down."""
+    """Initialize persistent storage and release WebRTC connections."""
+    await asyncio.to_thread(booking_store.initialize)
     yield
     await small_webrtc_handler.close()
 
@@ -93,7 +95,7 @@ async def patch_offer(request: SmallWebRTCPatchRequest) -> dict[str, str]:
 @app.get("/api/doctors")
 async def list_doctors() -> list[dict]:
     """List doctors and their slots for the dashboard."""
-    return booking_store.list_doctors()
+    return await asyncio.to_thread(booking_store.list_doctors)
 
 
 @app.get("/api/availability")
@@ -103,17 +105,15 @@ async def get_availability(
     slot_date: date | None = Query(default=None, alias="date"),
 ) -> list[dict]:
     """Return open slots, optionally filtered by doctor, speciality, or date."""
-    return booking_store.get_availability(
-        doctor=doctor,
-        speciality=speciality,
-        date=slot_date,
+    return await asyncio.to_thread(
+        booking_store.get_availability, doctor=doctor, speciality=speciality, date=slot_date
     )
 
 
 @app.get("/api/appointments")
 async def list_appointments() -> list[dict]:
     """List booked and cancelled appointments."""
-    return booking_store.list_appointments()
+    return await asyncio.to_thread(booking_store.list_appointments)
 
 
 @app.get("/api/events")

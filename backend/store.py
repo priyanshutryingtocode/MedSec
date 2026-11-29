@@ -1,12 +1,13 @@
-"""In-memory appointment state shared by the API and voice agent."""
+"""Supabase-backed appointment state shared by the API and voice agent."""
 
 from __future__ import annotations
 
 import json
-from datetime import date as Date, datetime, time, timedelta, timezone
+import os
+from datetime import date as Date, time, timedelta
 from pathlib import Path
-from threading import RLock
-from uuid import uuid4
+
+from supabase import Client, create_client
 
 
 DATA_FILE = Path(__file__).parent / "data" / "doctors.json"
@@ -34,46 +35,68 @@ def normalize_phone(phone: str) -> str:
 
 
 class BookingStore:
-    """Small process-local store; state resets when the backend restarts."""
+    """Postgres-backed repository; slot updates are atomic database functions."""
 
     def __init__(self, seed_file: Path = DATA_FILE) -> None:
         with seed_file.open(encoding="utf-8") as source:
             self._doctors = json.load(source)
-        self._doctor_by_id = {doctor["id"]: doctor for doctor in self._doctors}
-        self._slots = self._make_slots()
-        self._appointments: dict[str, dict] = {}
-        self._lock = RLock()
+        self._client: Client | None = None
 
-    def _make_slots(self) -> dict[str, dict]:
-        """Generate slots for the next seven days so seed data stays current."""
-        slots: dict[str, dict] = {}
+    def initialize(self) -> None:
+        """Connect to Supabase and idempotently seed doctors and rolling slots."""
+        url = os.getenv("SUPABASE_URL", "").strip()
+        key = os.getenv("SUPABASE_SECRET_KEY", "").strip() or os.getenv("SUPABASE_SERVICE_ROLE_KEY", "").strip()
+        if not url or not key:
+            raise RuntimeError(
+                "Configure SUPABASE_URL and SUPABASE_SECRET_KEY in backend/.env. "
+                "Use a backend-only secret/service-role key, never a publishable key."
+            )
+
+        self._client = create_client(url, key)
+        self._client.table("doctors").upsert(self._doctors, on_conflict="id").execute()
+
+        slots = []
         today = Date.today()
         for day_offset in range(7):
             slot_date = today + timedelta(days=day_offset)
             for doctor in self._doctors:
                 for slot_time in SLOT_TIMES:
                     slot_id = f"{doctor['id']}-{slot_date:%Y%m%d}-{slot_time:%H%M}"
-                    slots[slot_id] = {
+                    slots.append({
                         "id": slot_id,
                         "doctor_id": doctor["id"],
-                        "date": slot_date.isoformat(),
-                        "time": slot_time.strftime("%H:%M"),
-                        "booked": False,
-                    }
-        return slots
+                        "slot_date": slot_date.isoformat(),
+                        "slot_time": slot_time.strftime("%H:%M:%S"),
+                    })
+        self._db().table("appointment_slots").upsert(
+            slots, on_conflict="id", ignore_duplicates=True
+        ).execute()
+
+    def _db(self) -> Client:
+        if self._client is None:
+            raise RuntimeError("Supabase is not initialized; check backend startup logs.")
+        return self._client
+
+    @staticmethod
+    def _slot_shape(slot: dict, doctor: dict | None = None) -> dict:
+        result = {
+            "id": slot["id"],
+            "doctor_id": slot["doctor_id"],
+            "date": str(slot["slot_date"]),
+            "time": str(slot["slot_time"])[:5],
+            "booked": slot["booked"],
+        }
+        if doctor:
+            result.update(doctor_name=doctor["name"], speciality=doctor["speciality"])
+        return result
 
     def list_doctors(self) -> list[dict]:
-        """Return each doctor with their slots, including booked state."""
-        with self._lock:
-            result = []
-            for doctor in self._doctors:
-                slots = [
-                    dict(slot)
-                    for slot in self._slots.values()
-                    if slot["doctor_id"] == doctor["id"]
-                ]
-                result.append({**doctor, "slots": slots})
-            return result
+        doctors = self._db().table("doctors").select("*").order("name").execute().data
+        slots = self._db().table("appointment_slots").select("*").order("slot_date").order("slot_time").execute().data
+        slots_by_doctor: dict[str, list[dict]] = {}
+        for slot in slots:
+            slots_by_doctor.setdefault(slot["doctor_id"], []).append(self._slot_shape(slot))
+        return [{**doctor, "slots": slots_by_doctor.get(doctor["id"], [])} for doctor in doctors]
 
     def get_availability(
         self,
@@ -81,77 +104,77 @@ class BookingStore:
         date: Date | str | None = None,
         speciality: str | None = None,
     ) -> list[dict]:
-        """Return open slots filtered case-insensitively by doctor/speciality."""
         if isinstance(date, str):
             try:
                 date = Date.fromisoformat(date)
             except ValueError as error:
                 raise ValueError("Date must use YYYY-MM-DD format.") from error
 
+        doctors = self._db().table("doctors").select("*").execute().data
+        doctor_by_id = {item["id"]: item for item in doctors}
+        query = self._db().table("appointment_slots").select("*").eq("booked", False)
+        if date:
+            query = query.eq("slot_date", date.isoformat())
+        slots = query.order("slot_date").order("slot_time").execute().data
         doctor_query = doctor.strip().casefold() if doctor else None
         speciality_query = speciality.strip().casefold() if speciality else None
-        with self._lock:
-            result = []
-            for slot in self._slots.values():
-                if slot["booked"] or (date and slot["date"] != date.isoformat()):
-                    continue
-                slot_doctor = self._doctor_by_id[slot["doctor_id"]]
-                if doctor_query and doctor_query not in slot_doctor["name"].casefold():
-                    continue
-                if speciality_query and speciality_query not in slot_doctor["speciality"].casefold():
-                    continue
-                result.append({**slot, "doctor_name": slot_doctor["name"], "speciality": slot_doctor["speciality"]})
-            return result
+        result = []
+        for slot in slots:
+            doctor_data = doctor_by_id.get(slot["doctor_id"])
+            if not doctor_data:
+                continue
+            if doctor_query and doctor_query not in doctor_data["name"].casefold():
+                continue
+            if speciality_query and speciality_query not in doctor_data["speciality"].casefold():
+                continue
+            result.append(self._slot_shape(slot, doctor_data))
+        return result
 
     def book(self, slot_id: str, phone: str, name: str | None = None) -> dict:
-        """Book an open slot, rejecting duplicate bookings atomically."""
         normalized_phone = normalize_phone(phone)
-        with self._lock:
-            slot = self._slots.get(slot_id)
-            if slot is None or slot["booked"]:
-                raise SlotUnavailableError("That appointment slot is no longer available.")
-
-            slot["booked"] = True
-            appointment = {
-                "id": str(uuid4()),
-                "doctor_id": slot["doctor_id"],
-                "doctor_name": self._doctor_by_id[slot["doctor_id"]]["name"],
-                "slot_id": slot_id,
-                "date": slot["date"],
-                "time": slot["time"],
-                "phone": normalized_phone,
-                "patient_name": name.strip() if name and name.strip() else None,
-                "status": "booked",
-                "created_at": datetime.now(timezone.utc).isoformat(),
-            }
-            self._appointments[appointment["id"]] = appointment
-            return dict(appointment)
+        try:
+            response = self._db().rpc("book_appointment", {
+                "p_slot_id": slot_id,
+                "p_phone": normalized_phone,
+                "p_patient_name": name.strip() if name and name.strip() else None,
+            }).execute()
+        except Exception as error:
+            if "SLOT_UNAVAILABLE" in str(error):
+                raise SlotUnavailableError("That appointment slot is no longer available.") from error
+            raise
+        return response.data
 
     def cancel(self, phone: str) -> dict:
-        """Cancel the caller's most recently created active appointment."""
         normalized_phone = normalize_phone(phone)
-        with self._lock:
-            active = [
-                appointment
-                for appointment in self._appointments.values()
-                if appointment["phone"] == normalized_phone and appointment["status"] == "booked"
-            ]
-            if not active:
-                raise AppointmentNotFoundError("No active appointment was found for that phone number.")
-
-            appointment = max(active, key=lambda item: item["created_at"])
-            appointment["status"] = "cancelled"
-            self._slots[appointment["slot_id"]]["booked"] = False
-            return dict(appointment)
+        try:
+            response = self._db().rpc("cancel_appointment", {"p_phone": normalized_phone}).execute()
+        except Exception as error:
+            if "APPOINTMENT_NOT_FOUND" in str(error):
+                raise AppointmentNotFoundError(
+                    "No active appointment was found for that phone number."
+                ) from error
+            raise
+        return response.data
 
     def list_appointments(self) -> list[dict]:
-        """Return appointments in creation order, newest first."""
-        with self._lock:
-            return [
-                dict(appointment)
-                for appointment in sorted(
-                    self._appointments.values(),
-                    key=lambda item: item["created_at"],
-                    reverse=True,
-                )
-            ]
+        appointments = self._db().table("appointments").select("*").order(
+            "created_at", desc=True
+        ).execute().data
+        if not appointments:
+            return []
+        slots = self._db().table("appointment_slots").select("*").execute().data
+        doctors = self._db().table("doctors").select("*").execute().data
+        slot_by_id = {slot["id"]: slot for slot in slots}
+        doctor_by_id = {doctor["id"]: doctor for doctor in doctors}
+        result = []
+        for appointment in appointments:
+            slot = slot_by_id.get(appointment["slot_id"])
+            doctor = doctor_by_id.get(slot["doctor_id"]) if slot else None
+            result.append({
+                **appointment,
+                "doctor_id": slot["doctor_id"] if slot else None,
+                "doctor_name": doctor["name"] if doctor else "Unknown doctor",
+                "date": str(slot["slot_date"]) if slot else None,
+                "time": str(slot["slot_time"])[:5] if slot else None,
+            })
+        return result

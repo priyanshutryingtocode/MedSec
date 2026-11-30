@@ -9,7 +9,7 @@ import asyncio
 import aiohttp
 from loguru import logger
 from pipecat.audio.vad.silero import SileroVADAnalyzer
-from pipecat.frames.frames import LLMRunFrame
+from pipecat.frames.frames import TTSSpeakFrame
 from pipecat.pipeline.pipeline import Pipeline
 from pipecat.pipeline.worker import PipelineParams, PipelineWorker
 from pipecat.processors.aggregators.llm_context import LLMContext
@@ -263,7 +263,7 @@ async def _run_bot_pipeline(
     llm = GoogleLLMService(
         api_key=google_api_key,
         settings=GoogleLLMService.Settings(
-            model=os.getenv("GOOGLE_MODEL", "gemini-2.5-flash"),
+            model=os.getenv("GOOGLE_MODEL", "gemini-3.5-flash-lite"),
             system_instruction=SYSTEM_INSTRUCTION,
             temperature=0.4,
             max_tokens=256,
@@ -307,10 +307,11 @@ async def _run_bot_pipeline(
     @transport.event_handler("on_client_connected")
     async def on_client_connected(_transport, _connection) -> None:
         logger.info("Clinic voice client connected")
-        context.add_message(
-            {"role": "developer", "content": "Greet the caller and ask how you can help."}
-        )
-        await worker.queue_frames([LLMRunFrame()])
+        await worker.queue_frames([
+            TTSSpeakFrame(
+                "Hello, thanks for calling Kindred Clinic. How can I help you today?"
+            )
+        ])
 
     @transport.event_handler("on_client_disconnected")
     async def on_client_disconnected(_transport, _connection) -> None:

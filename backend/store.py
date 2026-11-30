@@ -12,6 +12,25 @@ from supabase import Client, create_client
 
 DATA_FILE = Path(__file__).parent / "data" / "doctors.json"
 SLOT_TIMES = (time(9, 0), time(11, 0), time(14, 0), time(16, 0))
+SPECIALITY_ALIASES = {
+    "dermatologist": "dermatology",
+    "derm": "dermatology",
+    "cardiologist": "cardiology",
+    "orthopedist": "orthopedics",
+    "orthopaedist": "orthopedics",
+    "orthopedic": "orthopedics",
+    "orthopaedic": "orthopedics",
+    "orthopaedics": "orthopedics",
+    "pediatrician": "pediatrics",
+    "paediatrician": "pediatrics",
+    "paediatrics": "pediatrics",
+    "gp": "general medicine",
+    "general practitioner": "general medicine",
+    "general practice": "general medicine",
+    "family doctor": "general medicine",
+    "family medicine": "general medicine",
+    "primary care": "general medicine",
+}
 
 
 class BookingError(ValueError):
@@ -32,6 +51,14 @@ def normalize_phone(phone: str) -> str:
     if not normalized:
         raise ValueError("Phone number must contain at least one digit.")
     return normalized
+
+
+def normalize_speciality(speciality: str | None) -> str | None:
+    """Map common spoken doctor titles and variants to clinic specialties."""
+    if not speciality:
+        return None
+    normalized = " ".join(speciality.casefold().replace("-", " ").split())
+    return SPECIALITY_ALIASES.get(normalized, normalized)
 
 
 class BookingStore:
@@ -117,7 +144,7 @@ class BookingStore:
             query = query.eq("slot_date", date.isoformat())
         slots = query.order("slot_date").order("slot_time").execute().data
         doctor_query = doctor.strip().casefold() if doctor else None
-        speciality_query = speciality.strip().casefold() if speciality else None
+        speciality_query = normalize_speciality(speciality)
         result = []
         for slot in slots:
             doctor_data = doctor_by_id.get(slot["doctor_id"])
@@ -125,7 +152,8 @@ class BookingStore:
                 continue
             if doctor_query and doctor_query not in doctor_data["name"].casefold():
                 continue
-            if speciality_query and speciality_query not in doctor_data["speciality"].casefold():
+            doctor_speciality = normalize_speciality(doctor_data["speciality"])
+            if speciality_query and speciality_query not in doctor_speciality:
                 continue
             result.append(self._slot_shape(slot, doctor_data))
         return result

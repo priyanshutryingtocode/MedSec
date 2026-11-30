@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+from uuid import uuid4
 from datetime import date as Date, time, timedelta
 from pathlib import Path
 
@@ -43,6 +44,10 @@ class SlotUnavailableError(BookingError):
 
 class AppointmentNotFoundError(BookingError):
     """Raised when a caller has no active appointment to cancel."""
+
+
+class IdempotencyKeyReuseError(BookingError):
+    """Raised when one request key is reused for different write arguments."""
 
 
 def normalize_phone(phone: str) -> str:
@@ -158,31 +163,60 @@ class BookingStore:
             result.append(self._slot_shape(slot, doctor_data))
         return result
 
-    def book(self, slot_id: str, phone: str, name: str | None = None) -> dict:
+    def book(
+        self,
+        slot_id: str,
+        phone: str,
+        name: str | None = None,
+        *,
+        idempotency_key: str | None = None,
+    ) -> dict:
         normalized_phone = normalize_phone(phone)
+        request_id = self._request_id(idempotency_key)
         try:
             response = self._db().rpc("book_appointment", {
                 "p_slot_id": slot_id,
                 "p_phone": normalized_phone,
                 "p_patient_name": name.strip() if name and name.strip() else None,
+                "p_request_id": request_id,
             }).execute()
         except Exception as error:
             if "SLOT_UNAVAILABLE" in str(error):
                 raise SlotUnavailableError("That appointment slot is no longer available.") from error
+            if "IDEMPOTENCY_KEY_REUSED" in str(error):
+                raise IdempotencyKeyReuseError(
+                    "That booking request key was already used with different details."
+                ) from error
             raise
         return response.data
 
-    def cancel(self, phone: str) -> dict:
+    def cancel(self, phone: str, *, idempotency_key: str | None = None) -> dict:
         normalized_phone = normalize_phone(phone)
+        request_id = self._request_id(idempotency_key)
         try:
-            response = self._db().rpc("cancel_appointment", {"p_phone": normalized_phone}).execute()
+            response = self._db().rpc("cancel_appointment", {
+                "p_phone": normalized_phone,
+                "p_request_id": request_id,
+            }).execute()
         except Exception as error:
             if "APPOINTMENT_NOT_FOUND" in str(error):
                 raise AppointmentNotFoundError(
                     "No active appointment was found for that phone number."
                 ) from error
+            if "IDEMPOTENCY_KEY_REUSED" in str(error):
+                raise IdempotencyKeyReuseError(
+                    "That cancellation request key was already used with different details."
+                ) from error
             raise
         return response.data
+
+    @staticmethod
+    def _request_id(idempotency_key: str | None) -> str:
+        """Use a caller-stable key, keeping legacy direct store calls compatible."""
+        request_id = idempotency_key.strip() if idempotency_key else uuid4().hex
+        if not request_id or len(request_id) > 200:
+            raise ValueError("Idempotency key must contain between 1 and 200 characters.")
+        return request_id
 
     def list_appointments(self) -> list[dict]:
         appointments = self._db().table("appointments").select("*").order(

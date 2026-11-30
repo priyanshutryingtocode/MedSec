@@ -9,7 +9,9 @@ venv/
 .env
 .env.*
 !.env.example
-supabase
+# Supabase local state (keep migration source files in version control)
+supabase/.temp/
+supabase/.branches/
 
 # Tooling and local state
 .pytest_cache/

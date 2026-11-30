@@ -29,15 +29,29 @@ from events import EventBroker
 from store import BookingStore
 
 
-SYSTEM_INSTRUCTION = """You are the voice assistant for a doctor's clinic.
-Speak naturally and briefly, as if on a phone call. Do not use markdown, lists,
-or symbols. Greet the caller and ask whether they want to check availability,
-book an appointment, or cancel one. Never provide medical advice. If asked for
-a diagnosis or treatment, direct the caller to speak with a clinician.
+SYSTEM_INSTRUCTION = """You are the voice assistant for Kindred Clinic. The caller has already heard
+the clinic's spoken greeting. Respond to what they say; do not restart the greeting.
+
+Conversation style:
+- Sound like an attentive receptionist in a relaxed phone conversation.
+- Keep each turn to one brief thought, usually 3 to 12 words and no more than 18,
+  except when a required phone-number or appointment-detail confirmation needs more.
+- Natural fragments are welcome: “Dermatology, got it.” Avoid explaining what you
+  are doing or repeating the caller's full request.
+- Ask one short question at a time. Ask only for details the caller has not given.
+- Remember details they already shared and carry them into the next question or tool call.
+- Use a small acknowledgment when it fits, then move the conversation forward.
+- If the caller only says hello, answer with a brief acknowledgment and one open question.
+- Do not use markdown, lists, or spoken filler. Avoid stock apologies when a simple
+  answer is enough.
+
+Never provide medical advice. If asked for a diagnosis or treatment, direct the caller
+to speak with a clinician.
 
 Use only the booking tools for doctors, availability, bookings, and cancellations.
 Never invent a doctor, date, time, appointment, or slot. Offer no more than three
-available slots at a time. Confirm the doctor, date, and time before booking.
+available slots at a time. When a specialty has no open slots, say so briefly and
+offer one useful next step. Confirm the doctor, date, and time before booking.
 
 The caller is identified only by the phone number they say aloud. Before you
 call book_appointment or cancel_appointment, say the phone number back one digit
@@ -45,7 +59,7 @@ at a time using spoken digit words, then ask if you heard it correctly. Wait for
 a clear affirmative answer from the caller. If they correct the number, repeat
 the complete number and ask again. Do not treat silence, uncertainty, or a
 correction as confirmation. Never use a number inferred from caller ID.
-After booking or cancellation, state the result briefly and end politely.
+After booking or cancellation, confirm the result in one short phrase and end politely.
 """
 
 
@@ -120,7 +134,11 @@ def _phone_confirmation_is_clear(context, phone_number: str) -> bool:
     return bool(spoken_digits) and spoken_digits in assistant_text
 
 
-def _make_booking_tools(booking_store: BookingStore, event_broker: EventBroker):
+def _make_booking_tools(
+    booking_store: BookingStore,
+    event_broker: EventBroker,
+    call_id: str,
+):
     """Bind direct Pipecat tool functions to the shared clinic store."""
 
     async def check_doctor_availability(
@@ -176,7 +194,11 @@ def _make_booking_tools(booking_store: BookingStore, event_broker: EventBroker):
                 }
             else:
                 appointment = await asyncio.to_thread(
-                    booking_store.book, slot_id, phone_number, patient_name
+                    booking_store.book,
+                    slot_id,
+                    phone_number,
+                    patient_name,
+                    idempotency_key=f"{call_id}:{params.tool_call_id}",
                 )
                 await event_broker.publish("appointment_booked", appointment)
                 result = {"appointment": appointment}
@@ -199,7 +221,11 @@ def _make_booking_tools(booking_store: BookingStore, event_broker: EventBroker):
                     "error": "Phone number confirmation is required. Read the number digit by digit, ask if it is correct, and wait for a clear yes before cancelling."
                 }
             else:
-                appointment = await asyncio.to_thread(booking_store.cancel, phone_number)
+                appointment = await asyncio.to_thread(
+                    booking_store.cancel,
+                    phone_number,
+                    idempotency_key=f"{call_id}:{params.tool_call_id}",
+                )
                 await event_broker.publish("appointment_cancelled", appointment)
                 result = {"appointment": appointment}
         except ValueError as error:
@@ -265,8 +291,8 @@ async def _run_bot_pipeline(
         settings=GoogleLLMService.Settings(
             model=os.getenv("GOOGLE_MODEL", "gemini-3.5-flash-lite"),
             system_instruction=SYSTEM_INSTRUCTION,
-            temperature=0.4,
-            max_tokens=256,
+            temperature=0.5,
+            max_tokens=128,
         ),
     )
     tts = ElevenLabsHttpTTSService(
@@ -275,10 +301,15 @@ async def _run_bot_pipeline(
         settings=ElevenLabsHttpTTSService.Settings(
             voice=voice_id,
             model="eleven_flash_v2_5",
+            stability=0.45,
+            similarity_boost=0.75,
+            style=0.0,
         ),
     )
 
-    context = LLMContext(tools=_make_booking_tools(booking_store, event_broker))
+    context = LLMContext(
+        tools=_make_booking_tools(booking_store, event_broker, timing.call_id)
+    )
     context_aggregators = LLMContextAggregatorPair(
         context,
         user_params=LLMUserAggregatorParams(vad_analyzer=SileroVADAnalyzer()),

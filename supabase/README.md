@@ -4,7 +4,7 @@ The API connects to Supabase from the backend. Do not put a Supabase secret or
 service-role key in `frontend/.env` or any `VITE_*` variable.
 
 1. Create a Supabase project and open its SQL Editor.
-2. Run the SQL files in `migrations/` in timestamp order in the SQL Editor. The initial migration creates the clinic tables and slot-locking RPCs; the next migration makes booking and cancellation retries idempotent.
+2. Run the SQL files in `migrations/` in timestamp order in the SQL Editor. The initial migration creates the clinic tables and slot-locking RPCs; the next migration makes booking and cancellation retries idempotent; the latest adds atomic rescheduling.
 3. Copy the project URL and a backend-only Secret key from **Project Settings → API Keys**.
    For older projects, the legacy `service_role` key also works.
 4. Add these values to `backend/.env`:
@@ -30,7 +30,7 @@ real patient information.
 ## Phase 1 integration checks
 
 The concurrency checks write test clinicians, slots, appointments, and operation
-records. Use a separate disposable Supabase project, apply both migrations there,
+records. Use a separate disposable Supabase project, apply all migrations there,
 and set `TEST_SUPABASE_URL` and `TEST_SUPABASE_SECRET_KEY` in `backend/.env`. The
 test suite refuses to use the same URL as the app's `SUPABASE_URL`.
 

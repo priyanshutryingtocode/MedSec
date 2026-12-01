@@ -50,6 +50,10 @@ class IdempotencyKeyReuseError(BookingError):
     """Raised when one request key is reused for different write arguments."""
 
 
+class RescheduleUnavailableError(BookingError):
+    """Raised when the requested replacement slot is unavailable."""
+
+
 def normalize_phone(phone: str) -> str:
     """Keep digits only so common spoken/formatted number variants compare."""
     normalized = "".join(character for character in phone if character.isdigit())
@@ -206,6 +210,37 @@ class BookingStore:
             if "IDEMPOTENCY_KEY_REUSED" in str(error):
                 raise IdempotencyKeyReuseError(
                     "That cancellation request key was already used with different details."
+                ) from error
+            raise
+        return response.data
+
+    def reschedule(
+        self,
+        phone: str,
+        new_slot_id: str,
+        *,
+        idempotency_key: str | None = None,
+    ) -> dict:
+        normalized_phone = normalize_phone(phone)
+        request_id = self._request_id(idempotency_key)
+        try:
+            response = self._db().rpc("reschedule_appointment", {
+                "p_phone": normalized_phone,
+                "p_new_slot_id": new_slot_id,
+                "p_request_id": request_id,
+            }).execute()
+        except Exception as error:
+            if "RESCHEDULE_SLOT_UNAVAILABLE" in str(error):
+                raise RescheduleUnavailableError(
+                    "That replacement appointment slot is no longer available."
+                ) from error
+            if "APPOINTMENT_NOT_FOUND" in str(error):
+                raise AppointmentNotFoundError(
+                    "No active appointment was found for that phone number."
+                ) from error
+            if "IDEMPOTENCY_KEY_REUSED" in str(error):
+                raise IdempotencyKeyReuseError(
+                    "That rescheduling request key was already used with different details."
                 ) from error
             raise
         return response.data

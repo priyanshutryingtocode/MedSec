@@ -121,6 +121,7 @@ function App() {
     const events = new EventSource(`${API_BASE}/api/events`)
     events.addEventListener('appointment_booked', refreshDashboard)
     events.addEventListener('appointment_cancelled', refreshDashboard)
+    events.addEventListener('appointment_rescheduled', refreshDashboard)
     return () => events.close()
   }, [refreshDashboard])
 

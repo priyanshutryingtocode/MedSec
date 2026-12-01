@@ -48,6 +48,12 @@ Conversation style:
 Never provide medical advice. If asked for a diagnosis or treatment, direct the caller
 to speak with a clinician.
 
+Emergency safety: if the caller describes a possible emergency (for example, severe
+chest pain, trouble breathing, stroke symptoms, severe bleeding, loss of consciousness,
+or overdose), say exactly: "Please contact your local emergency services now. I can't
+assist with emergencies." Do not call any booking tool or continue appointment booking
+in that turn.
+
 Use only the booking tools for doctors, availability, bookings, and cancellations.
 Never invent a doctor, date, time, appointment, or slot. Offer no more than three
 available slots at a time. When a specialty has no open slots, say so briefly and
@@ -59,8 +65,29 @@ at a time using spoken digit words, then ask if you heard it correctly. Wait for
 a clear affirmative answer from the caller. If they correct the number, repeat
 the complete number and ask again. Do not treat silence, uncertainty, or a
 correction as confirmation. Never use a number inferred from caller ID.
+For rescheduling, first find and confirm the replacement doctor, date, and time. Then
+read back the phone number and get a clear yes before calling reschedule_appointment.
 After booking or cancellation, confirm the result in one short phrase and end politely.
 """
+
+EMERGENCY_MESSAGE = "Please contact your local emergency services now. I can't assist with emergencies."
+EMERGENCY_CUES = re.compile(
+    r"\b(emergency|heart attack|stroke|can't breathe|cannot breathe|trouble breathing|"
+    r"difficulty breathing|severe chest pain|severe bleeding|unconscious|overdose|"
+    r"suicidal|kill myself)\b",
+    re.IGNORECASE,
+)
+
+
+def _current_turn_is_emergency(context) -> bool:
+    """Fail closed on clear emergency language before any appointment write."""
+    messages = getattr(context, "messages", [])
+    latest_user = next(
+        (_message_text(message) for message in reversed(messages)
+         if _message_value(message, "role") == "user"),
+        "",
+    )
+    return bool(EMERGENCY_CUES.search(latest_user))
 
 
 def _message_value(message, key: str, default=None):
@@ -188,7 +215,9 @@ def _make_booking_tools(
             patient_name: Optional patient name given by the caller.
         """
         try:
-            if not _phone_confirmation_is_clear(params.context, phone_number):
+            if _current_turn_is_emergency(params.context):
+                result = {"emergency": EMERGENCY_MESSAGE, "booking_allowed": False}
+            elif not _phone_confirmation_is_clear(params.context, phone_number):
                 result = {
                     "error": "Phone number confirmation is required. Read the number digit by digit, ask if it is correct, and wait for a clear yes before booking."
                 }
@@ -216,7 +245,9 @@ def _make_booking_tools(
             phone_number: Phone number spoken and explicitly confirmed by caller.
         """
         try:
-            if not _phone_confirmation_is_clear(params.context, phone_number):
+            if _current_turn_is_emergency(params.context):
+                result = {"emergency": EMERGENCY_MESSAGE, "booking_allowed": False}
+            elif not _phone_confirmation_is_clear(params.context, phone_number):
                 result = {
                     "error": "Phone number confirmation is required. Read the number digit by digit, ask if it is correct, and wait for a clear yes before cancelling."
                 }
@@ -232,7 +263,43 @@ def _make_booking_tools(
             result = {"error": str(error)}
         await params.result_callback(result)
 
-    return [check_doctor_availability, book_appointment, cancel_appointment]
+    async def reschedule_appointment(
+        params: FunctionCallParams,
+        new_slot_id: str,
+        phone_number: str,
+    ) -> None:
+        """Atomically move the caller's active appointment to an open slot.
+
+        Args:
+            new_slot_id: Replacement slot identifier from check_doctor_availability.
+            phone_number: Phone number spoken and explicitly confirmed by caller.
+        """
+        try:
+            if _current_turn_is_emergency(params.context):
+                result = {"emergency": EMERGENCY_MESSAGE, "booking_allowed": False}
+            elif not _phone_confirmation_is_clear(params.context, phone_number):
+                result = {
+                    "error": "Phone number confirmation is required. Read the number digit by digit, ask if it is correct, and wait for a clear yes before rescheduling."
+                }
+            else:
+                rescheduled = await asyncio.to_thread(
+                    booking_store.reschedule,
+                    phone_number,
+                    new_slot_id,
+                    idempotency_key=f"{call_id}:{params.tool_call_id}",
+                )
+                await event_broker.publish("appointment_rescheduled", rescheduled)
+                result = rescheduled
+        except ValueError as error:
+            result = {"error": str(error)}
+        await params.result_callback(result)
+
+    return [
+        check_doctor_availability,
+        book_appointment,
+        cancel_appointment,
+        reschedule_appointment,
+    ]
 
 
 async def run_bot(

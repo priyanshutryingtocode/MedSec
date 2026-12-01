@@ -1,7 +1,8 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
 
 const CallRoom = lazy(() => import('./CallRoom.jsx'))
-const API_BASE = import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000'
+const API_BASE = import.meta.env.VITE_API_BASE_URL
+  ?? (import.meta.env.DEV ? 'http://127.0.0.1:8000' : '')
 
 function dateKey(date = new Date()) {
   const local = new Date(date.getTime() - date.getTimezoneOffset() * 60_000)
@@ -181,13 +182,13 @@ function App() {
     setTranscript([])
     try {
       const audioSetup = ensureAudioGraph().catch(() => {})
-      const [{ PipecatClient }, { SmallWebRTCTransport }] = await Promise.all([
+      const [{ PipecatClient }, { DailyTransport }] = await Promise.all([
         import('@pipecat-ai/client-js'),
-        import('@pipecat-ai/small-webrtc-transport'),
+        import('@pipecat-ai/daily-transport'),
         audioSetup,
       ])
       const client = new PipecatClient({
-        transport: new SmallWebRTCTransport(),
+        transport: new DailyTransport(),
         enableCam: false,
         enableMic: true,
         callbacks: {
@@ -253,7 +254,7 @@ function App() {
         },
       })
       clientRef.current = client
-      await client.connect({ webrtcRequestParams: { endpoint: `${API_BASE}/api/offer` } })
+      await client.startBotAndConnect({ endpoint: `${API_BASE}/api/start` })
     } catch (error) {
       clientRef.current = null
       setCallError(error.message || 'Could not start the call. Check microphone permission and backend status.')

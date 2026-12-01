@@ -60,7 +60,7 @@ export default function CallRoom({
         <header className="call-room-header">
           <a className="wordmark" href="/" onClick={(event) => event.preventDefault()}>
             <span className="wordmark-symbol" aria-hidden="true"><i /><i /><i /></span>
-            <span>kindred <b>clinic</b></span>
+            <span>MedSec <b>AI</b></span>
           </a>
           <div className="room-state"><i className={callState === 'connected' ? 'is-live' : ''} />{callState === 'connected' ? 'LIVE SESSION' : callState === 'connecting' ? 'CONNECTING' : 'SESSION ENDED'}<strong>{elapsedLabel(callSeconds)}</strong></div>
         </header>
@@ -113,7 +113,7 @@ export default function CallRoom({
             <div ref={transcriptBodyRef} className="transcript-body" aria-live="polite">
               {transcript.length ? transcript.map((line) => (
                 <div className={`transcript-message ${line.speaker === 'You' ? 'caller-message' : 'assistant-message'}`} key={line.id}>
-                  <span>{line.speaker === 'You' ? 'YOU' : 'KINDRED CLINIC'}</span>
+                  <span>{line.speaker === 'You' ? 'YOU' : 'MEDSEC AI'}</span>
                   <p>{line.text}{line.pending ? <i className="message-pending" /> : null}</p>
                 </div>
               )) : (
@@ -124,7 +124,7 @@ export default function CallRoom({
           </aside>
         </div>
 
-        <footer className="call-room-footer"><span>kindred clinic</span><span>VOICE APPOINTMENT DESK</span></footer>
+        <footer className="call-room-footer"><span>MedSec AI</span><span>VOICE APPOINTMENT DESK</span></footer>
       </div>
     </dialog>
   )

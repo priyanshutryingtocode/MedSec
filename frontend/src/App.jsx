@@ -325,9 +325,9 @@ function App() {
       )}
 
       <header className="topbar">
-        <a className="wordmark" href="/" aria-label="Kindred Clinic home">
+        <a className="wordmark" href="/" aria-label="MedSec AI home">
           <span className="wordmark-symbol" aria-hidden="true"><i /><i /><i /></span>
-          <span>kindred <b>clinic</b></span>
+          <span>MedSec <b>AI</b></span>
         </a>
         <nav className="topnav" aria-label="Main navigation">
           <a className="selected" href="#overview">Overview</a>
@@ -369,7 +369,7 @@ function App() {
               <div className="still-pearl"><i /></div>
               <span className="still-label">VOICE<br />CONCIERGE</span>
             </div>
-            <div className="voice-card-footer"><span>KINDRED CLINIC</span><span>YOUR DAY, IN GOOD HANDS</span></div>
+            <div className="voice-card-footer"><span>MEDSEC AI</span><span>YOUR DAY, IN GOOD HANDS</span></div>
           </article>
 
           <section id="appointments" className="appointments-panel" aria-labelledby="appointments-title">
@@ -432,7 +432,7 @@ function App() {
           </div>
         </section>
 
-        <footer className="page-footer"><span>kindred clinic <i /> A local demonstration with synthetic data</span><span>Live schedule updates enabled</span></footer>
+        <footer className="page-footer"><span>MedSec AI <i /> A local demonstration with synthetic data</span><span>Live schedule updates enabled</span></footer>
       </main>
     </div>
   )

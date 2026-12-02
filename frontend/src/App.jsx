@@ -26,7 +26,7 @@ function App() {
   const [visualizerVersion, setVisualizerVersion] = useState(0)
   const [callSeconds, setCallSeconds] = useState(0)
   const [appointmentQuery, setAppointmentQuery] = useState('')
-  const [appointmentStatus, setAppointmentStatus] = useState('booked')
+  const [appointmentStatus, setAppointmentStatus] = useState('upcoming')
   const [activeView, setActiveView] = useState(() => {
     const view = window.location.hash.slice(1)
     return PAGE_COPY[view] ? view : 'overview'
@@ -87,11 +87,14 @@ function App() {
     (total, doctor) => total + (doctor.slots || []).filter((slot) => !slot.booked && slot.date >= today).length,
     0,
   )
-  const visibleAppointments = appointments.filter((item) => {
-    if (appointmentStatus !== 'all' && item.status !== appointmentStatus) return false
-    if (appointmentStatus === 'booked' && item.date < today) return false
+  const visibleAppointments = appointments.flatMap((item) => {
+    const isPast = item.status === 'booked' && item.date < today
+    if (appointmentStatus === 'upcoming' && (item.status !== 'booked' || isPast)) return []
+    if (appointmentStatus === 'past' && !isPast) return []
+    if (appointmentStatus === 'cancelled' && item.status !== 'cancelled') return []
     const searchable = `${item.patient_name || ''} ${item.phone || ''} ${item.doctor_name || ''} ${item.speciality || ''}`.toLocaleLowerCase()
-    return searchable.includes(appointmentQuery.trim().toLocaleLowerCase())
+    if (!searchable.includes(appointmentQuery.trim().toLocaleLowerCase())) return []
+    return [item]
   }).sort((a, b) => `${a.date} ${a.time}`.localeCompare(`${b.date} ${b.time}`))
 
   const refreshDashboard = useCallback(async () => {
@@ -220,6 +223,7 @@ function App() {
             micAnalyserRef.current = null
             audioContextRef.current?.suspend().catch(() => {})
             setCallState('idle')
+            refreshDashboard()
           },
           onBotStartedSpeaking: () => setAssistantSpeaking(true),
           onBotStoppedSpeaking: () => setAssistantSpeaking(false),
@@ -326,7 +330,8 @@ function App() {
   const callStatus = callState === 'connected' ? 'On a call' : callState === 'connecting' ? 'Connecting' : callState === 'error' ? 'Needs attention' : 'Ready when you are'
   const pageCopy = PAGE_COPY[activeView] || PAGE_COPY.overview
   const appointmentCounts = {
-    booked: bookedAppointments.length,
+    upcoming: bookedAppointments.length,
+    past: appointments.filter((item) => item.status === 'booked' && item.date < today).length,
     cancelled: appointments.filter((item) => item.status === 'cancelled').length,
     all: appointments.length,
   }

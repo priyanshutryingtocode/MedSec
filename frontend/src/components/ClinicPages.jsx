@@ -54,7 +54,7 @@ export function AppointmentsPage({ dataState, visibleAppointments, appointmentQu
       <div className="appointment-page-tools">
         <label className="search-field"><span className="visually-hidden">Search appointments</span><SearchIcon /><input value={appointmentQuery} onChange={(event) => setAppointmentQuery(event.target.value)} placeholder="Search patient, clinician, or specialty" /></label>
         <div className="filter-tabs" role="group" aria-label="Filter appointments">
-          {[['booked', 'Upcoming'], ['cancelled', 'Cancelled'], ['all', 'All']].map(([value, label]) => (
+          {[['upcoming', 'Upcoming'], ['past', 'Past'], ['cancelled', 'Cancelled'], ['all', 'All']].map(([value, label]) => (
             <button key={value} type="button" className={appointmentStatus === value ? 'is-selected' : ''} aria-pressed={appointmentStatus === value} onClick={() => setAppointmentStatus(value)}>{label}<span>{appointmentCounts[value]}</span></button>
           ))}
         </div>

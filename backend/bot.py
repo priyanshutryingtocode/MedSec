@@ -62,8 +62,8 @@ offer one useful next step. Confirm the doctor, date, and time before booking.
 
 The caller is identified only by the phone number they say aloud. Before you
 call book_appointment or cancel_appointment, say the phone number back one digit
-at a time using spoken digit words, then ask if you heard it correctly. Wait for
-a clear affirmative answer from the caller. If they correct the number, repeat
+at a time using spoken digit words, then ask, "Is that the right number? Please
+say yes or no." Wait for a clear affirmative answer from the caller. If they correct the number, repeat
 the complete number and ask again. Do not treat silence, uncertainty, or a
 correction as confirmation. Never use a number inferred from caller ID.
 For rescheduling, first find and confirm the replacement doctor, date, and time. Then
@@ -135,31 +135,68 @@ def _phone_confirmation_is_clear(context, phone_number: str) -> bool:
 
     affirmative = re.sub(r"[^a-z']+", " ", _message_text(latest_user).casefold()).strip()
     if affirmative not in {
-        "yes", "yeah", "yep", "correct", "that's right", "that is right",
+        "yes", "yeah", "yep", "yup", "correct", "confirmed", "i confirm",
+        "that's right", "that is right", "that's correct", "that is correct",
         "yes that's right", "yes that is right", "yes that's correct",
-        "yes correct", "yeah that's right", "yep that's right",
+        "yes that is correct", "yes correct", "yeah that's right",
+        "yeah that's correct", "yep that's right", "yep that's correct",
+        "yup that's right", "yup that's correct", "yes it is", "yeah it is",
+        "yes that's my number", "yes that is my number", "yeah that's my number",
+        "that's my number", "that is my number", "sounds right", "sounds correct",
+        "you got it", "mm hmm", "mhm", "uh huh", "uhuh", "okay", "ok",
+        "all right", "alright", "sure", "absolutely",
     }:
         return False
 
     assistant_text = re.sub(
         r"[^a-z0-9']+", " ", _message_text(preceding_assistant).casefold()
     ).strip()
-    if not any(
-        question in assistant_text
-        for question in (
-            "is that right", "is that correct", "did i get that right",
-            "have i got that right", "did i hear that right",
-            "did i hear that correctly", "have i heard that correctly",
+    confirmation_was_asked = any(
+        phrase in assistant_text
+        for phrase in (
+            "is that right", "is that correct", "is that the right number",
+            "is that the correct number", "did i get that right",
+            "have i got that right", "do i have that right",
+            "did i hear that right", "did i hear that correctly",
+            "have i heard that correctly", "does that sound right",
+            "can you confirm that number", "please confirm that number",
         )
-    ):
+    )
+    if not confirmation_was_asked:
+        return False
+
+    target_digits = "".join(character for character in phone_number if character.isdigit())
+    if not target_digits:
         return False
 
     digit_words = {
-        "0": "zero", "1": "one", "2": "two", "3": "three", "4": "four",
-        "5": "five", "6": "six", "7": "seven", "8": "eight", "9": "nine",
+        "zero": "0", "oh": "0", "o": "0", "nought": "0", "naught": "0",
+        "one": "1", "two": "2", "three": "3", "four": "4", "five": "5",
+        "six": "6", "seven": "7", "eight": "8", "nine": "9",
     }
-    spoken_digits = " ".join(digit_words[digit] for digit in phone_number if digit in digit_words)
-    return bool(spoken_digits) and spoken_digits in assistant_text
+    tokens = re.findall(r"\d+|[a-z']+", assistant_text)
+    digit_runs = []
+    current_run = ""
+    index = 0
+    while index < len(tokens):
+        token = tokens[index]
+        if token in {"double", "triple"} and index + 1 < len(tokens):
+            next_digit = digit_words.get(tokens[index + 1])
+            if next_digit is not None:
+                current_run += next_digit * (2 if token == "double" else 3)
+                index += 2
+                continue
+        if token in digit_words:
+            current_run += digit_words[token]
+        elif token.isdigit():
+            current_run += token
+        elif current_run:
+            digit_runs.append(current_run)
+            current_run = ""
+        index += 1
+    if current_run:
+        digit_runs.append(current_run)
+    return target_digits in digit_runs
 
 
 def _make_booking_tools(

@@ -6,7 +6,6 @@ import os
 import re
 import asyncio
 
-import aiohttp
 from loguru import logger
 from pipecat.audio.vad.silero import SileroVADAnalyzer
 from pipecat.frames.frames import TTSSpeakFrame
@@ -18,9 +17,10 @@ from pipecat.processors.aggregators.llm_response_universal import (
     LLMUserAggregatorParams,
 )
 from pipecat.services.elevenlabs.stt import ElevenLabsRealtimeSTTService
-from pipecat.services.elevenlabs.tts import ElevenLabsHttpTTSService
+from pipecat.services.elevenlabs.tts import ElevenLabsTTSService
 from pipecat.services.google.llm import GoogleLLMService
 from pipecat.services.llm_service import FunctionCallParams
+from pipecat.services.tts_service import TextAggregationMode
 from pipecat.transports.base_transport import TransportParams
 from pipecat.transports.smallwebrtc.connection import SmallWebRTCConnection
 from pipecat.transports.smallwebrtc.transport import SmallWebRTCTransport
@@ -319,18 +319,15 @@ async def run_bot(
         )
         return
 
-    # Keep the HTTP TTS session alive for the duration of this call.
-    async with aiohttp.ClientSession() as http_session:
-        await _run_bot_pipeline(
-            connection,
-            booking_store,
-            event_broker,
-            session_id,
-            api_key,
-            voice_id,
-            google_api_key,
-            http_session,
-        )
+    await _run_bot_pipeline(
+        connection,
+        booking_store,
+        event_broker,
+        session_id,
+        api_key,
+        voice_id,
+        google_api_key,
+    )
 
 
 async def _run_bot_pipeline(
@@ -341,9 +338,8 @@ async def _run_bot_pipeline(
     api_key: str,
     voice_id: str,
     google_api_key: str,
-    http_session: aiohttp.ClientSession,
 ) -> None:
-    """Run one pipeline while its HTTP TTS session remains open."""
+    """Run one pipeline with realtime streaming TTS."""
 
     transport = SmallWebRTCTransport(
         webrtc_connection=connection,
@@ -365,16 +361,17 @@ async def _run_bot_pipeline(
             max_tokens=128,
         ),
     )
-    tts = ElevenLabsHttpTTSService(
+    tts = ElevenLabsTTSService(
         api_key=api_key,
-        aiohttp_session=http_session,
-        settings=ElevenLabsHttpTTSService.Settings(
+        settings=ElevenLabsTTSService.Settings(
             voice=voice_id,
             model="eleven_flash_v2_5",
             stability=0.45,
             similarity_boost=0.75,
             style=0.0,
         ),
+        text_aggregation_mode=TextAggregationMode.SENTENCE,
+        auto_mode=True,
     )
 
     context = LLMContext(

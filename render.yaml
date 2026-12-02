@@ -16,6 +16,8 @@ services:
         sync: false
       - key: GOOGLE_MODEL
         value: gemini-3.5-flash-lite
+      - key: CLINIC_TIMEZONE
+        value: Asia/Kolkata
       - key: METERED_TURN_CREDENTIALS_URL
         sync: false
       - key: PIPECAT_ICE_SERVERS

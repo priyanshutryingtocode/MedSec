@@ -3,7 +3,7 @@
 import os
 import json
 import asyncio
-import time
+from uuid import uuid4
 from contextlib import asynccontextmanager
 from datetime import date
 from pathlib import Path
@@ -14,12 +14,11 @@ from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
 from loguru import logger
-from pipecat.transports.daily.utils import (
-    DailyMeetingTokenParams,
-    DailyMeetingTokenProperties,
-    DailyRESTHelper,
-    DailyRoomParams,
-    DailyRoomProperties,
+from pipecat.transports.smallwebrtc.connection import IceServer, SmallWebRTCConnection
+from pipecat.transports.smallwebrtc.request_handler import (
+    SmallWebRTCPatchRequest,
+    SmallWebRTCRequest,
+    SmallWebRTCRequestHandler,
 )
 
 load_dotenv(Path(__file__).parent / ".env")
@@ -30,6 +29,7 @@ from store import BookingStore
 
 event_broker = EventBroker()
 bot_tasks: set[asyncio.Task] = set()
+active_sessions: dict[str, SmallWebRTCRequestHandler] = {}
 cors_origins = [
     origin.strip()
     for origin in os.getenv(
@@ -44,6 +44,9 @@ async def lifespan(_app: FastAPI):
     """Initialize storage and stop active voice workers at shutdown."""
     await asyncio.to_thread(booking_store.initialize)
     yield
+    for handler in tuple(active_sessions.values()):
+        await handler.close()
+    active_sessions.clear()
     for task in tuple(bot_tasks):
         task.cancel()
     if bot_tasks:
@@ -69,108 +72,153 @@ async def health() -> dict[str, str]:
     return {"status": "ok"}
 
 
-async def _run_daily_bot(room_url: str, bot_token: str) -> None:
-    """Run a bot in a Daily room, then remove the temporary room."""
-    daily_api_key = os.getenv("DAILY_API_KEY", "").strip()
-    try:
-        await run_bot(room_url, bot_token, booking_store, event_broker)
-    except Exception:
-        logger.exception("Daily voice worker failed")
-    finally:
-        try:
-            async with aiohttp.ClientSession() as session:
-                helper = DailyRESTHelper(
-                    daily_api_key=daily_api_key,
-                    aiohttp_session=session,
-                )
-                await helper.delete_room_by_url(room_url)
-        except Exception:
-            logger.exception("Could not remove temporary Daily room")
+async def _ice_server_configs() -> list[dict]:
+    """Get public STUN plus optional short-lived TURN credentials."""
+    servers = [{"urls": "stun:stun.l.google.com:19302"}]
+    credentials_url = os.getenv("METERED_TURN_CREDENTIALS_URL", "").strip()
+    configured_servers = os.getenv("PIPECAT_ICE_SERVERS", "").strip()
+
+    if credentials_url:
+        timeout = aiohttp.ClientTimeout(total=10)
+        async with aiohttp.ClientSession(timeout=timeout) as session:
+            async with session.get(credentials_url) as response:
+                response.raise_for_status()
+                turn_servers = await response.json()
+        if not isinstance(turn_servers, list) or not turn_servers:
+            raise ValueError("TURN credentials endpoint returned no ICE servers")
+        servers.extend(turn_servers)
+    elif configured_servers:
+        parsed = json.loads(configured_servers)
+        if not isinstance(parsed, list):
+            raise ValueError("PIPECAT_ICE_SERVERS must be a JSON array")
+        servers.extend(parsed)
+
+    # aiortc currently uses the first TURN URL it recognizes. Put TURN-over-TLS
+    # first so Render can use outbound TCP/443 if its outbound UDP path is blocked.
+    def turn_priority(server: dict) -> tuple[int, str]:
+        urls = server.get("urls", [])
+        if isinstance(urls, str):
+            urls = [urls]
+        ranked = sorted(
+            urls,
+            key=lambda url: (
+                0 if url.startswith("turns:") else
+                1 if "transport=tcp" in url else
+                2 if url.startswith("turn:") else 3,
+                url,
+            ),
+        )
+        server["urls"] = ranked if isinstance(server.get("urls"), list) else ranked[0]
+        first_url = ranked[0]
+        priority = (
+            0 if first_url.startswith("turns:") else
+            1 if "transport=tcp" in first_url else
+            2 if first_url.startswith("turn:") else 3
+        )
+        return (priority, first_url)
+
+    servers.sort(key=turn_priority)
+    has_turn = any(
+        str(url).startswith(("turn:", "turns:"))
+        for server in servers
+        for url in (
+            server.get("urls", [])
+            if isinstance(server.get("urls"), list)
+            else [server.get("urls", "")]
+        )
+    )
+    turn_required = os.getenv("REQUIRE_TURN", "false").casefold() == "true"
+    if turn_required and not has_turn:
+        raise ValueError("REQUIRE_TURN is enabled but no TURN server is configured")
+    if (credentials_url or configured_servers) and not has_turn:
+        raise ValueError("TURN configuration does not contain a TURN URL")
+
+    return servers
 
 
 @app.post("/api/start")
-async def start_call() -> dict[str, str]:
-    """Create a private Daily room and start its server-side clinic bot."""
+async def start_call() -> dict:
+    """Create a SmallWebRTC session; the bot starts when its offer arrives."""
     voice_id = os.getenv("ELEVENLABS_VOICE_ID", "").strip()
     if (
         not os.getenv("ELEVENLABS_API_KEY")
         or not os.getenv("GOOGLE_API_KEY")
-        or not os.getenv("DAILY_API_KEY")
         or not voice_id
         or voice_id.startswith("your-")
     ):
         raise HTTPException(
             status_code=503,
             detail=(
-                "Configure DAILY_API_KEY, ELEVENLABS_API_KEY, GOOGLE_API_KEY, and "
-                "an eligible ELEVENLABS_VOICE_ID on the backend."
+                "Configure ELEVENLABS_API_KEY, GOOGLE_API_KEY, and an eligible "
+                "ELEVENLABS_VOICE_ID on the backend."
             ),
         )
 
-    room_url: str | None = None
     try:
-        async with aiohttp.ClientSession() as session:
-            helper = DailyRESTHelper(
-                daily_api_key=os.environ["DAILY_API_KEY"].strip(),
-                aiohttp_session=session,
-            )
-            room = await helper.create_room(DailyRoomParams(
-                privacy="private",
-                properties=DailyRoomProperties(
-                    exp=int(time.time()) + 3600,
-                    max_participants=2,
-                    enable_prejoin_ui=False,
-                    eject_at_room_exp=True,
-                ),
-            ))
-            room_url = room.url
-
-            def token_params(
-                user_name: str,
-                start_audio_off: bool,
-            ) -> DailyMeetingTokenParams:
-                return DailyMeetingTokenParams(
-                    properties=DailyMeetingTokenProperties(
-                        user_name=user_name,
-                        start_audio_off=start_audio_off,
-                        start_video_off=True,
-                        eject_at_token_exp=True,
-                    )
-                )
-
-            bot_token = await helper.get_token(
-                room.url,
-                expiry_time=3600,
-                owner=False,
-                params=token_params("Kindred Clinic Assistant", False),
-            )
-            caller_token = await helper.get_token(
-                room.url,
-                expiry_time=3600,
-                owner=False,
-                params=token_params("Clinic caller", False),
-            )
+        ice_config = await _ice_server_configs()
+        handler = SmallWebRTCRequestHandler(
+            ice_servers=[IceServer(**server) for server in ice_config]
+        )
     except Exception as error:
-        logger.exception("Could not create Daily call room")
-        if room_url:
-            try:
-                async with aiohttp.ClientSession() as cleanup_session:
-                    cleanup_helper = DailyRESTHelper(
-                        daily_api_key=os.environ["DAILY_API_KEY"].strip(),
-                        aiohttp_session=cleanup_session,
-                    )
-                    await cleanup_helper.delete_room_by_url(room_url)
-            except Exception:
-                logger.exception("Could not remove partially created Daily room")
+        # Metered's credentials endpoint includes its API key in the URL; keep
+        # exception details out of logs so a failed request cannot expose it.
+        logger.error("Could not configure SmallWebRTC ICE servers ({})", type(error).__name__)
         raise HTTPException(
-            status_code=502,
-            detail="Could not start a voice call. Please try again.",
+            status_code=503,
+            detail="Voice connection setup failed. Check the TURN configuration and try again.",
         ) from error
 
-    task = asyncio.create_task(_run_daily_bot(room.url, bot_token))
-    bot_tasks.add(task)
-    task.add_done_callback(bot_tasks.discard)
-    return {"url": room.url, "token": caller_token}
+    session_id = str(uuid4())
+    active_sessions[session_id] = handler
+    return {"sessionId": session_id, "iceConfig": {"iceServers": ice_config}}
+
+
+@app.post("/api/sessions/{session_id}/api/offer")
+async def handle_webrtc_offer(
+    session_id: str,
+    offer: SmallWebRTCRequest,
+) -> dict:
+    """Negotiate a browser offer and launch a Pipecat worker for that peer."""
+    handler = active_sessions.get(session_id)
+    if handler is None:
+        raise HTTPException(status_code=404, detail="Voice session expired. Start a new call.")
+
+    async def start_pipeline(connection: SmallWebRTCConnection) -> None:
+        task = asyncio.create_task(_run_webrtc_bot(connection, session_id))
+        bot_tasks.add(task)
+        task.add_done_callback(bot_tasks.discard)
+
+    try:
+        answer = await handler.handle_web_request(offer, start_pipeline)
+        return answer or {"status": "accepted"}
+    except Exception as error:
+        logger.exception("SmallWebRTC offer negotiation failed")
+        raise HTTPException(status_code=500, detail="WebRTC negotiation failed") from error
+
+
+async def _run_webrtc_bot(connection: SmallWebRTCConnection, session_id: str) -> None:
+    """Run one bot and release its session handler when the peer disconnects."""
+    try:
+        await run_bot(connection, booking_store, event_broker, session_id)
+    except Exception:
+        logger.exception("SmallWebRTC voice worker failed")
+    finally:
+        handler = active_sessions.pop(session_id, None)
+        if handler:
+            await handler.close()
+
+
+@app.patch("/api/sessions/{session_id}/api/offer")
+async def handle_webrtc_candidates(
+    session_id: str,
+    patch: SmallWebRTCPatchRequest,
+) -> dict[str, str]:
+    """Apply trickled ICE candidates to the session's peer connection."""
+    handler = active_sessions.get(session_id)
+    if handler is None:
+        raise HTTPException(status_code=404, detail="Voice session expired. Start a new call.")
+    await handler.handle_patch_request(patch)
+    return {"status": "success"}
 
 
 @app.get("/api/doctors")

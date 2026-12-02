@@ -21,7 +21,9 @@ from pipecat.services.elevenlabs.stt import ElevenLabsRealtimeSTTService
 from pipecat.services.elevenlabs.tts import ElevenLabsHttpTTSService
 from pipecat.services.google.llm import GoogleLLMService
 from pipecat.services.llm_service import FunctionCallParams
-from pipecat.transports.daily.transport import DailyParams, DailyTransport
+from pipecat.transports.base_transport import TransportParams
+from pipecat.transports.smallwebrtc.connection import SmallWebRTCConnection
+from pipecat.transports.smallwebrtc.transport import SmallWebRTCTransport
 from latency import CallLatency, LatencyProbe
 from pipecat.workers.runner import WorkerRunner
 from events import EventBroker
@@ -302,12 +304,12 @@ def _make_booking_tools(
 
 
 async def run_bot(
-    room_url: str,
-    token: str,
+    connection: SmallWebRTCConnection,
     booking_store: BookingStore,
     event_broker: EventBroker,
+    session_id: str,
 ) -> None:
-    """Join one Daily room and run the voice pipeline for its caller."""
+    """Run the voice pipeline over one SmallWebRTC peer connection."""
     api_key = os.getenv("ELEVENLABS_API_KEY")
     voice_id = os.getenv("ELEVENLABS_VOICE_ID", "").strip()
     google_api_key = os.getenv("GOOGLE_API_KEY")
@@ -320,10 +322,10 @@ async def run_bot(
     # Keep the HTTP TTS session alive for the duration of this call.
     async with aiohttp.ClientSession() as http_session:
         await _run_bot_pipeline(
-            room_url,
-            token,
+            connection,
             booking_store,
             event_broker,
+            session_id,
             api_key,
             voice_id,
             google_api_key,
@@ -332,10 +334,10 @@ async def run_bot(
 
 
 async def _run_bot_pipeline(
-    room_url: str,
-    token: str,
+    connection: SmallWebRTCConnection,
     booking_store: BookingStore,
     event_broker: EventBroker,
+    session_id: str,
     api_key: str,
     voice_id: str,
     google_api_key: str,
@@ -343,16 +345,15 @@ async def _run_bot_pipeline(
 ) -> None:
     """Run one pipeline while its HTTP TTS session remains open."""
 
-    transport = DailyTransport(
-        room_url=room_url,
-        token=token,
-        bot_name="Kindred Clinic Assistant",
-        params=DailyParams(
+    transport = SmallWebRTCTransport(
+        webrtc_connection=connection,
+        params=TransportParams(
             audio_in_enabled=True,
             audio_out_enabled=True,
         ),
     )
     timing = CallLatency()
+    timing.call_id = session_id
 
     stt = ElevenLabsRealtimeSTTService(api_key=api_key)
     llm = GoogleLLMService(

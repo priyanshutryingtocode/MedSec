@@ -195,13 +195,13 @@ function App() {
     setTranscript([])
     try {
       const audioSetup = ensureAudioGraph().catch(() => {})
-      const [{ PipecatClient }, { DailyTransport }] = await Promise.all([
+      const [{ PipecatClient }, { SmallWebRTCTransport }] = await Promise.all([
         import('@pipecat-ai/client-js'),
-        import('@pipecat-ai/daily-transport'),
+        import('@pipecat-ai/small-webrtc-transport'),
         audioSetup,
       ])
       const client = new PipecatClient({
-        transport: new DailyTransport(),
+        transport: new SmallWebRTCTransport(),
         enableCam: false,
         enableMic: true,
         callbacks: {
@@ -267,7 +267,10 @@ function App() {
         },
       })
       clientRef.current = client
-      await client.startBotAndConnect({ endpoint: `${API_BASE}/api/start` })
+      await client.startBotAndConnect({
+        endpoint: `${API_BASE}/api/start`,
+        requestData: { transport: 'webrtc' },
+      })
     } catch (error) {
       clientRef.current = null
       setCallError(error.message || 'Could not start the call. Check microphone permission and backend status.')

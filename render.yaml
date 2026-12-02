@@ -8,8 +8,6 @@ services:
     startCommand: uvicorn main:app --host 0.0.0.0 --port $PORT
     healthCheckPath: /health
     envVars:
-      - key: DAILY_API_KEY
-        sync: false
       - key: ELEVENLABS_API_KEY
         sync: false
       - key: ELEVENLABS_VOICE_ID
@@ -18,6 +16,12 @@ services:
         sync: false
       - key: GOOGLE_MODEL
         value: gemini-3.5-flash-lite
+      - key: METERED_TURN_CREDENTIALS_URL
+        sync: false
+      - key: PIPECAT_ICE_SERVERS
+        sync: false
+      - key: REQUIRE_TURN
+        value: "true"
       - key: SUPABASE_URL
         sync: false
       - key: SUPABASE_SECRET_KEY

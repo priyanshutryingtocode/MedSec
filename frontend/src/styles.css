@@ -366,6 +366,10 @@ svg { display: block; width: 18px; height: 18px; fill: none; stroke: currentColo
 .appointment-table td > span:not(.status-pill) { margin-top: 4px; color: #899187; font-size: 8px; }
 .status-pill { display: inline-flex; border-radius: 99px; background: #edf2e9; padding: 5px 8px; color: #637958; font-size: 8px; text-transform: capitalize; }
 .status-pill.is-cancelled { background: #f6ece8; color: #a16b58; }
+.status-pill.is-rescheduled { background: #f1eee5; color: #81734e; }
+.status-pill.is-completed { background: #e6f0e9; color: #4d7459; }
+.complete-appointment-button { border: 1px solid var(--line-strong); border-radius: 5px; background: transparent; padding: 6px 8px; color: var(--leaf-dark); font-size: 8px; white-space: nowrap; }
+.complete-appointment-button:hover:not(:disabled) { border-color: var(--leaf-dark); background: var(--moss-wash); }
 .empty-state { display: grid; justify-items: start; padding: 31px 10px 24px; color: #657266; }
 .empty-state-mark { width: 13px; height: 13px; border: 1px solid #a1b092; border-radius: 50%; box-shadow: 0 0 0 5px #eef2eb; }
 .empty-state strong { margin-top: 14px; color: #465448; font-family: var(--serif); font-size: 19px; font-weight: 400; }
@@ -416,6 +420,20 @@ svg { display: block; width: 18px; height: 18px; fill: none; stroke: currentColo
 .care-team-page .doctor-main strong, .care-team-page .doctor-next strong { font-size: 10px; }
 .care-team-page .doctor-main span, .care-team-page .doctor-next span { font-size: 9px; }
 .quiet-count { color: #879187; font-family: var(--mono); font-size: 8px; }
+.calls-refresh { border: 1px solid var(--line-strong); border-radius: 6px; background: transparent; padding: 7px 11px; cursor: pointer; }
+.call-history-list { display: grid; gap: 10px; margin-top: 20px; }
+.call-history-card { display: grid; grid-template-columns: minmax(145px, .7fr) minmax(220px, 2fr) minmax(150px, .9fr); align-items: center; gap: 20px; border: 1px solid var(--line); border-radius: 8px; background: var(--paper); padding: 16px; }
+.call-history-topline { display: grid; justify-items: start; gap: 8px; color: var(--muted); font-family: var(--mono); font-size: 9px; }
+.call-status-badge { border-radius: 99px; background: #e9eee5; padding: 4px 8px; color: #607353; font-size: 8px; text-transform: capitalize; }
+.call-status-badge.failed { background: #f6e8e2; color: #9b604d; }
+.call-status-badge.in_progress { background: #f2eee2; color: #88794e; }
+.call-history-summary { display: grid; gap: 5px; }
+.call-history-summary > span { color: var(--leaf-dark); font-family: var(--mono); font-size: 8px; letter-spacing: .08em; text-transform: uppercase; }
+.call-history-summary strong { color: var(--ink-soft); font-size: 11px; font-weight: 500; line-height: 1.55; }
+.call-history-summary p { margin: 2px 0 0; color: #9b604d; font-size: 9px; line-height: 1.5; }
+.call-history-bottomline { display: grid; gap: 7px; color: var(--muted); font-size: 9px; }
+.call-history-bottomline b { color: var(--ink-soft); font-weight: 600; text-transform: capitalize; }
+.calls-empty { min-height: 170px; align-content: center; }
 .voice-page-grid { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(260px, .65fr); gap: 18px; align-items: stretch; }
 .voice-page-panel { position: relative; display: flex; min-height: 410px; overflow: hidden; align-items: center; border-radius: 12px; background: #e9eee6; padding: 40px; }
 .voice-page-copy { position: relative; z-index: 1; max-width: 430px; }
@@ -478,6 +496,8 @@ svg { display: block; width: 18px; height: 18px; fill: none; stroke: currentColo
   .stats-strip > div:nth-child(4) { border-top: 1px solid #e8ebe7; }
   .stats-strip strong { font-size: 22px; }
   .content-section { padding: 17px 15px; }
+  .call-history-card { grid-template-columns: 1fr; gap: 13px; }
+  .call-history-bottomline { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .section-heading h2 { font-size: 22px; }
   .overview-grid { gap: 13px; }
   .appointment-table, .appointment-table tbody, .appointment-table tr, .appointment-table td { display: block; width: 100%; }
@@ -499,8 +519,8 @@ svg { display: block; width: 18px; height: 18px; fill: none; stroke: currentColo
   .appointments-page { padding: 12px; }
   .appointment-page-tools { align-items: stretch; flex-direction: column; gap: 9px; }
   .appointment-page-tools .search-field { width: 100%; min-height: 38px; }
-  .filter-tabs { justify-content: space-between; }
-  .filter-tabs button { flex: 1; justify-content: center; }
+  .filter-tabs { justify-content: flex-start; overflow-x: auto; }
+  .filter-tabs button { flex: 0 0 auto; justify-content: center; white-space: nowrap; }
   .appointments-page .appointment-table tr { padding: 11px 0; }
   .care-team-page .care-team-row { grid-template-columns: 35px minmax(85px, 1fr) minmax(100px, .9fr) 7px; gap: 9px; }
   .care-team-page .doctor-monogram { width: 34px; height: 34px; }
@@ -514,7 +534,7 @@ svg { display: block; width: 18px; height: 18px; fill: none; stroke: currentColo
   .voice-page-note { max-width: 230px; line-height: 1.5; }
   .voice-guide { padding: 20px; }
   .voice-guide ol { grid-template-columns: 1fr; gap: 16px; margin-top: 17px; }
-  .mobile-nav { position: fixed; z-index: 6; right: 0; bottom: 0; left: 0; display: grid; min-height: 61px; grid-template-columns: repeat(4, 1fr); border-top: 1px solid #e3e8e0; background: rgb(251 252 250 / 96%); padding: 5px 7px max(5px, env(safe-area-inset-bottom)); backdrop-filter: blur(14px); }
+  .mobile-nav { position: fixed; z-index: 6; right: 0; bottom: 0; left: 0; display: grid; min-height: 61px; grid-template-columns: repeat(5, 1fr); border-top: 1px solid #e3e8e0; background: rgb(251 252 250 / 96%); padding: 5px 7px max(5px, env(safe-area-inset-bottom)); backdrop-filter: blur(14px); }
   .mobile-nav a { display: grid; align-content: center; justify-items: center; gap: 4px; border-radius: 7px; color: #859084; font-size: 7px; text-decoration: none; }
   .mobile-nav a svg { width: 17px; height: 17px; }
   .mobile-nav a.is-active { color: #526a4b; }
@@ -591,6 +611,10 @@ svg { display: block; width: 18px; height: 18px; fill: none; stroke: currentColo
 :root[data-theme='dark'] .doctor-next span { color: #9ba89b; }
 :root[data-theme='dark'] .status-pill { background: #303d30; color: #b9cba9; }
 :root[data-theme='dark'] .status-pill.is-cancelled { background: #45332e; color: #dfb09d; }
+:root[data-theme='dark'] .status-pill.is-rescheduled { background: #423d2d; color: #ddcf9d; }
+:root[data-theme='dark'] .status-pill.is-completed { background: #2d4436; color: #a6d0b0; }
+:root[data-theme='dark'] .complete-appointment-button { border-color: #485648; color: #b9cca8; }
+:root[data-theme='dark'] .complete-appointment-button:hover:not(:disabled) { background: #303b31; }
 :root[data-theme='dark'] .empty-state,
 :root[data-theme='dark'] .empty-state strong { color: #cad5c9; }
 :root[data-theme='dark'] .empty-state p,
@@ -615,6 +639,14 @@ svg { display: block; width: 18px; height: 18px; fill: none; stroke: currentColo
 :root[data-theme='dark'] .filter-tabs button { color: #a2aea1; }
 :root[data-theme='dark'] .filter-tabs button.is-selected { color: #d2dfcb; }
 :root[data-theme='dark'] .care-team-row { border-color: #303a32; }
+:root[data-theme='dark'] .call-history-card { border-color: #303a32; background: #202822; }
+:root[data-theme='dark'] .call-history-summary strong,
+:root[data-theme='dark'] .call-history-bottomline b { color: #d0dbcf; }
+:root[data-theme='dark'] .call-history-bottomline { color: #9eaa9d; }
+:root[data-theme='dark'] .calls-refresh { border-color: #3b463d; color: #a0aca0; }
+:root[data-theme='dark'] .call-status-badge { background: #354135; color: #c3d5b8; }
+:root[data-theme='dark'] .call-status-badge.failed { background: #47332c; color: #e0b19d; }
+:root[data-theme='dark'] .call-status-badge.in_progress { background: #403b2c; color: #dfd09a; }
 :root[data-theme='dark'] .doctor-monogram { background: #344034; color: #ccdac3; }
 :root[data-theme='dark'] .doctor-monogram.tone-1 { background: #41352f; color: #e1b49d; }
 :root[data-theme='dark'] .doctor-monogram.tone-2 { background: #2f3d3a; color: #b0cbc4; }

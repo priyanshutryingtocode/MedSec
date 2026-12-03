@@ -48,18 +48,19 @@ export function OverviewPage({ dataState, todaysAppointments, bookedAppointments
   )
 }
 
-export function AppointmentsPage({ dataState, visibleAppointments, appointmentQuery, setAppointmentQuery, appointmentStatus, setAppointmentStatus, appointmentCounts }) {
+export function AppointmentsPage({ dataState, visibleAppointments, appointmentQuery, setAppointmentQuery, appointmentStatus, setAppointmentStatus, appointmentCounts, onComplete, completingAppointmentId, actionError }) {
   return (
     <section className="content-section appointments-page">
       <div className="appointment-page-tools">
         <label className="search-field"><span className="visually-hidden">Search appointments</span><SearchIcon /><input value={appointmentQuery} onChange={(event) => setAppointmentQuery(event.target.value)} placeholder="Search patient, clinician, or specialty" /></label>
         <div className="filter-tabs" role="group" aria-label="Filter appointments">
-          {[['upcoming', 'Upcoming'], ['past', 'Past'], ['cancelled', 'Cancelled'], ['all', 'All']].map(([value, label]) => (
+          {[['upcoming', 'Upcoming'], ['past', 'Past'], ['completed', 'Completed'], ['rescheduled', 'Rescheduled'], ['cancelled', 'Cancelled'], ['all', 'All']].map(([value, label]) => (
             <button key={value} type="button" className={appointmentStatus === value ? 'is-selected' : ''} aria-pressed={appointmentStatus === value} onClick={() => setAppointmentStatus(value)}>{label}<span>{appointmentCounts[value]}</span></button>
           ))}
         </div>
       </div>
-      {dataState === 'loading' ? <LoadingRows count={5} /> : <AppointmentTable items={visibleAppointments} />}
+      {actionError && <div className="data-error" role="alert">{actionError}</div>}
+      {dataState === 'loading' ? <LoadingRows count={5} /> : <AppointmentTable items={visibleAppointments} onComplete={onComplete} completingAppointmentId={completingAppointmentId} />}
     </section>
   )
 }
@@ -69,6 +70,50 @@ export function CareTeamPage({ dataState, doctors, today }) {
     <section className="content-section care-team-page">
       <div className="section-heading"><div><h2>Clinic clinicians</h2><p>Availability is refreshed from the live clinic schedule.</p></div><span className="quiet-count">{dataState === 'ready' ? `${doctors.length} clinicians` : ''}</span></div>
       {dataState === 'loading' ? <LoadingRows count={5} /> : <CareTeamList doctors={doctors} today={today} />}
+    </section>
+  )
+}
+
+export function CallHistoryPage({ callsState, calls, callsError, onRefresh }) {
+  const formatCallTime = (value) => value
+    ? new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(value))
+    : 'Time unavailable'
+
+  return (
+    <section className="content-section calls-page">
+      <div className="section-heading">
+        <div><h2>Recent calls</h2><p>Summaries and assistant actions. Full transcripts are not retained.</p></div>
+        <button className="quiet-count calls-refresh" type="button" onClick={onRefresh}>Refresh</button>
+      </div>
+      {callsError && <div className="data-error" role="alert">{callsError}</div>}
+      {callsState === 'loading' ? <LoadingRows count={4} /> : calls.length ? (
+        <div className="call-history-list">
+          {calls.map((call) => {
+            const summary = call.summary
+            const actions = call.actions || []
+            return (
+              <article className="call-history-card" key={call.id}>
+                <div className="call-history-topline">
+                  <time dateTime={call.started_at}>{formatCallTime(call.started_at)}</time>
+                  <span className={`call-status-badge ${call.status}`}>{call.status.replace('_', ' ')}</span>
+                </div>
+                <div className="call-history-summary">
+                  <span>{summary?.intent || 'Call summary'}</span>
+                  <strong>{summary?.summary || (summary?.analysis_status === 'failed' ? 'Summary could not be generated.' : 'Summary is processing.')}</strong>
+                  {summary?.issues?.length > 0 && <p>Needs follow-up: {summary.issues.join('; ')}</p>}
+                </div>
+                <div className="call-history-bottomline">
+                  <span>Outcome <b>{summary?.outcome?.replace('_', ' ') || 'pending'}</b></span>
+                  <span>{actions.length} assistant {actions.length === 1 ? 'action' : 'actions'}</span>
+                  <span>{actions.filter((action) => !action.succeeded).length} unresolved</span>
+                </div>
+              </article>
+            )
+          })}
+        </div>
+      ) : (
+        <div className="empty-state calls-empty"><strong>No calls recorded yet</strong><p>Completed voice sessions will appear here with a short summary.</p></div>
+      )}
     </section>
   )
 }

@@ -3,7 +3,9 @@
 MedSec AI is a voice-first clinic scheduling demo. Callers can check doctor
 availability, book, cancel, or reschedule appointments, and ask questions about
 fictional clinic policies and services. The dashboard shows doctors, schedules,
-appointments, and live booking updates.
+appointments, and live booking updates. It also exposes clinic catalog details
+and call outcomes with short post-call summaries; full transcripts are not
+retained.
 
 ## Architecture
 
@@ -17,6 +19,8 @@ flowchart LR
   Store --> DB[(Supabase Postgres)]
   LLM --> Retriever[LangChain clinic FAQ retriever]
   Retriever --> Vectors[(Supabase pgvector)]
+  Agent -->|after call| Summary[Structured call summary]
+  Summary --> DB
   Browser <-->|REST and SSE| Store
 ```
 

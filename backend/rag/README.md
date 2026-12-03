@@ -36,5 +36,24 @@ retriever embeds the caller's question with `gemini-embedding-001` at 768
 dimensions and calls the `match_clinic_knowledge` Postgres RPC. Supabase ranks
 the vectors by cosine similarity and returns at most three matches above the
 initial 0.42 threshold. Retrieval duration and result count are logged without
-the caller's question or retrieved text. The threshold is a starting point and
-should be adjusted against the planned FAQ evaluation scenarios.
+the caller's question or retrieved text. The voice instructions distinguish
+static FAQs from live scheduling, require short source-grounded answers, and
+tell the agent to identify missing details instead of filling them in.
+
+## Retrieval scorecard
+
+After applying the migration and ingesting the documents, run from `backend/`:
+
+```powershell
+python -m rag.evaluate_retrieval
+```
+
+The scorecard uses realistic caller wording in `rag/evaluation_cases.json` and
+checks that each question ranks its expected document first. Contact details
+and pricing have explicit documents stating that verified details are not
+configured; unsupported topics with no document should still return no match.
+It checks retrieval only; it does not call the voice model or evaluate the
+final spoken wording. Use the expected rank, top similarity, and failed cases
+to tune document wording and the SQL/retriever threshold, then run the
+scorecard again. Do not lower the threshold just to make every case pass:
+unsupported questions must continue to return no approved source.

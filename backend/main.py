@@ -3,7 +3,7 @@
 import os
 import json
 import asyncio
-from uuid import uuid4
+from uuid import UUID, uuid4
 from contextlib import asynccontextmanager
 from datetime import date
 from pathlib import Path
@@ -169,6 +169,7 @@ async def start_call() -> dict:
         ) from error
 
     session_id = str(uuid4())
+    await asyncio.to_thread(booking_store.start_call, session_id)
     active_sessions[session_id] = handler
     return {"sessionId": session_id, "iceConfig": {"iceServers": ice_config}}
 
@@ -198,11 +199,38 @@ async def handle_webrtc_offer(
 
 async def _run_webrtc_bot(connection: SmallWebRTCConnection, session_id: str) -> None:
     """Run one bot and release its session handler when the peer disconnects."""
+    status = "completed"
+    end_reason = "call_ended"
     try:
         await run_bot(connection, booking_store, event_broker, session_id)
     except Exception:
+        status = "failed"
+        end_reason = "voice_worker_error"
         logger.exception("SmallWebRTC voice worker failed")
     finally:
+        try:
+            await asyncio.to_thread(
+                booking_store.finish_call,
+                session_id,
+                status=status,
+                end_reason=end_reason,
+            )
+            if status == "failed":
+                call_record = await asyncio.to_thread(booking_store.get_call, session_id)
+                if call_record and (call_record.get("summary") or {}).get("analysis_status") == "pending":
+                    await asyncio.to_thread(
+                        booking_store.save_call_summary,
+                        session_id,
+                        {
+                            "intent": None,
+                            "outcome": "none",
+                            "summary": "Summary unavailable.",
+                            "issues": [],
+                            "analysis_status": "failed",
+                        },
+                    )
+        except Exception as error:
+            logger.error("Could not persist call completion ({})", type(error).__name__)
         handler = active_sessions.pop(session_id, None)
         if handler:
             await handler.close()
@@ -232,10 +260,17 @@ async def get_availability(
     doctor: str | None = None,
     speciality: str | None = None,
     slot_date: date | None = Query(default=None, alias="date"),
+    location_id: str | None = None,
+    appointment_type_id: str | None = None,
 ) -> list[dict]:
     """Return open slots, optionally filtered by doctor, speciality, or date."""
     return await asyncio.to_thread(
-        booking_store.get_availability, doctor=doctor, speciality=speciality, date=slot_date
+        booking_store.get_availability,
+        doctor=doctor,
+        speciality=speciality,
+        date=slot_date,
+        location_id=location_id,
+        appointment_type_id=appointment_type_id,
     )
 
 
@@ -243,6 +278,46 @@ async def get_availability(
 async def list_appointments() -> list[dict]:
     """List booked and cancelled appointments."""
     return await asyncio.to_thread(booking_store.list_appointments)
+
+
+@app.post("/api/appointments/{appointment_id}/complete")
+async def complete_appointment(appointment_id: UUID) -> dict:
+    appointment = await asyncio.to_thread(
+        booking_store.complete, str(appointment_id)
+    )
+    await event_broker.publish("appointment_completed", appointment)
+    return appointment
+
+
+@app.get("/api/locations")
+async def list_locations() -> list[dict]:
+    return await asyncio.to_thread(booking_store.list_locations)
+
+
+@app.get("/api/specialties")
+async def list_specialties() -> list[dict]:
+    return await asyncio.to_thread(booking_store.list_specialties)
+
+
+@app.get("/api/appointment-types")
+async def list_appointment_types() -> list[dict]:
+    return await asyncio.to_thread(booking_store.list_appointment_types)
+
+
+@app.get("/api/calls")
+async def list_calls(
+    limit: int = Query(default=50, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+) -> list[dict]:
+    return await asyncio.to_thread(booking_store.list_calls, limit, offset)
+
+
+@app.get("/api/calls/{call_id}")
+async def get_call(call_id: str) -> dict:
+    call = await asyncio.to_thread(booking_store.get_call, call_id)
+    if call is None:
+        raise HTTPException(status_code=404, detail="Call not found.")
+    return call
 
 
 @app.get("/api/events")

@@ -2,6 +2,7 @@ import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import { AppToolbar, MobileNavigation, Sidebar } from './components/AppNavigation.jsx'
 import {
   AppointmentsPage as AppointmentView,
+  CallHistoryPage as CallsView,
   CareTeamPage as CareTeamView,
   OverviewPage as OverviewView,
   VoiceDeskPage as VoiceDeskView,
@@ -16,6 +17,9 @@ function App() {
   const [theme, setTheme] = useState(() => window.localStorage.getItem('medsec-theme') === 'dark' ? 'dark' : 'light')
   const [doctors, setDoctors] = useState([])
   const [appointments, setAppointments] = useState([])
+  const [calls, setCalls] = useState([])
+  const [callsState, setCallsState] = useState('idle')
+  const [callsError, setCallsError] = useState('')
   const [dataState, setDataState] = useState('loading')
   const [dataError, setDataError] = useState('')
   const [callState, setCallState] = useState('idle')
@@ -27,6 +31,8 @@ function App() {
   const [callSeconds, setCallSeconds] = useState(0)
   const [appointmentQuery, setAppointmentQuery] = useState('')
   const [appointmentStatus, setAppointmentStatus] = useState('upcoming')
+  const [completingAppointmentId, setCompletingAppointmentId] = useState('')
+  const [appointmentActionError, setAppointmentActionError] = useState('')
   const [activeView, setActiveView] = useState(() => {
     const view = window.location.hash.slice(1)
     return PAGE_COPY[view] ? view : 'overview'
@@ -88,9 +94,11 @@ function App() {
     0,
   )
   const visibleAppointments = appointments.flatMap((item) => {
-    const isPast = item.status === 'booked' && item.date < today
+    const isPast = item.status === 'completed' || (item.status === 'booked' && item.date < today)
     if (appointmentStatus === 'upcoming' && (item.status !== 'booked' || isPast)) return []
     if (appointmentStatus === 'past' && !isPast) return []
+    if (appointmentStatus === 'completed' && item.status !== 'completed') return []
+    if (appointmentStatus === 'rescheduled' && item.status !== 'rescheduled') return []
     if (appointmentStatus === 'cancelled' && item.status !== 'cancelled') return []
     const searchable = `${item.patient_name || ''} ${item.phone || ''} ${item.doctor_name || ''} ${item.speciality || ''}`.toLocaleLowerCase()
     if (!searchable.includes(appointmentQuery.trim().toLocaleLowerCase())) return []
@@ -120,14 +128,36 @@ function App() {
     }
   }, [])
 
+  const refreshCalls = useCallback(async () => {
+    setCallsState((current) => current === 'idle' ? 'loading' : current)
+    try {
+      const response = await fetch(`${API_BASE}/api/calls?limit=50`)
+      if (!response.ok) throw new Error('Call history could not be loaded.')
+      setCalls(await response.json())
+      setCallsError('')
+      setCallsState('ready')
+    } catch (error) {
+      setCallsError(error.message || 'Call history could not be loaded.')
+      setCallsState('error')
+    }
+  }, [])
+
   useEffect(() => {
     refreshDashboard()
     const events = new EventSource(`${API_BASE}/api/events`)
     events.addEventListener('appointment_booked', refreshDashboard)
     events.addEventListener('appointment_cancelled', refreshDashboard)
     events.addEventListener('appointment_rescheduled', refreshDashboard)
+    events.addEventListener('appointment_completed', refreshDashboard)
     return () => events.close()
   }, [refreshDashboard])
+
+  useEffect(() => {
+    if (activeView !== 'calls') return undefined
+    refreshCalls()
+    const timer = window.setInterval(refreshCalls, 10_000)
+    return () => window.clearInterval(timer)
+  }, [activeView, refreshCalls])
 
   useEffect(() => {
     const syncView = () => {
@@ -331,9 +361,28 @@ function App() {
   const pageCopy = PAGE_COPY[activeView] || PAGE_COPY.overview
   const appointmentCounts = {
     upcoming: bookedAppointments.length,
-    past: appointments.filter((item) => item.status === 'booked' && item.date < today).length,
+    past: appointments.filter((item) => item.status === 'completed' || (item.status === 'booked' && item.date < today)).length,
+    completed: appointments.filter((item) => item.status === 'completed').length,
+    rescheduled: appointments.filter((item) => item.status === 'rescheduled').length,
     cancelled: appointments.filter((item) => item.status === 'cancelled').length,
     all: appointments.length,
+  }
+
+  const completeAppointment = async (appointmentId) => {
+    setCompletingAppointmentId(appointmentId)
+    setAppointmentActionError('')
+    try {
+      const response = await fetch(`${API_BASE}/api/appointments/${appointmentId}/complete`, { method: 'POST' })
+      if (!response.ok) {
+        const body = await response.json().catch(() => ({}))
+        throw new Error(body.detail || 'Could not mark this appointment completed.')
+      }
+      await refreshDashboard()
+    } catch (error) {
+      setAppointmentActionError(error.message || 'Could not mark this appointment completed.')
+    } finally {
+      setCompletingAppointmentId('')
+    }
   }
 
   return (
@@ -401,8 +450,12 @@ function App() {
             appointmentStatus={appointmentStatus}
             setAppointmentStatus={setAppointmentStatus}
             appointmentCounts={appointmentCounts}
+            onComplete={completeAppointment}
+            completingAppointmentId={completingAppointmentId}
+            actionError={appointmentActionError}
           />}
           {activeView === 'care-team' && <CareTeamView dataState={dataState} doctors={doctors} today={today} />}
+          {activeView === 'calls' && <CallsView callsState={callsState} calls={calls} callsError={callsError} onRefresh={refreshCalls} />}
           {activeView === 'voice' && <VoiceDeskView
             callStatus={callStatus}
             isCalling={isCalling}

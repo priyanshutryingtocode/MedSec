@@ -1,0 +1,17 @@
+[
+  {"id":"hours_weekday","question":"What time do you close on Wednesdays?","expected_source":"policies-hours_location"},
+  {"id":"location_address","question":"Where is the clinic located?","expected_source":"policies-hours_location"},
+  {"id":"weekend_hours","question":"Are you open on Saturday?","expected_source":"policies-hours_location"},
+  {"id":"cancel_notice","question":"How much notice do I need to give to cancel?","expected_source":"policies-cancellations"},
+  {"id":"reschedule_policy","question":"Can I change my appointment to another day?","expected_source":"policies-cancellations"},
+  {"id":"insurance_coverage","question":"Do you take my insurance, and can you check if it covers dermatology?","expected_source":"policies-insurance"},
+  {"id":"visit_preparation","question":"Is there anything I should bring to my appointment?","expected_source":"policies-visit_preparation"},
+  {"id":"book_flow","question":"Can I make an appointment over the phone?","expected_source":"policies-booking"},
+  {"id":"dermatology_service","question":"Do you have a skin doctor?","expected_source":"services-dermatology"},
+  {"id":"cardiology_service","question":"Can I book with a heart specialist?","expected_source":"services-cardiology"},
+  {"id":"pediatric_service","question":"Do you see children at this clinic?","expected_source":"services-pediatrics"},
+  {"id":"telehealth","question":"Can I have the visit by video instead?","expected_source":"services-telehealth"},
+  {"id":"contact_phone_unknown","question":"What's the clinic's phone number?","expected_source":"policies-contact_details"},
+  {"id":"pricing_unknown","question":"How much does a first visit cost?","expected_source":"policies-pricing"},
+  {"id":"specific_insurer_unknown","question":"Is Blue Cross accepted at this location?","expected_source":"policies-insurance"}
+]

@@ -4,7 +4,7 @@ The API connects to Supabase from the backend. Do not put a Supabase secret or
 service-role key in `frontend/.env` or any `VITE_*` variable.
 
 1. Create a Supabase project and open its SQL Editor.
-2. Run the SQL files in `migrations/` in timestamp order in the SQL Editor. The initial migration creates the clinic tables and slot-locking RPCs; the next migration makes booking and cancellation retries idempotent; the latest adds atomic rescheduling.
+2. Run the SQL files in `migrations/` in timestamp order in the SQL Editor. The migrations create the clinic tables and booking RPCs, add idempotent booking and atomic rescheduling, add the RAG knowledge table, clinic catalog and call-history tables, then extend appointment lifecycle statuses.
 3. Copy the project URL and a backend-only Secret key from **Project Settings → API Keys**.
    For older projects, the legacy `service_role` key also works.
 4. Add these values to `backend/.env`:
@@ -18,9 +18,10 @@ service-role key in `frontend/.env` or any `VITE_*` variable.
    legacy service-role key.
 
 5. From the `backend` directory, install dependencies with `pip install -r requirements.txt`,
-   then start FastAPI. At startup the API seeds the five doctors and the next
-   seven days of appointment slots. Seeding is safe to repeat and does not
-   reset bookings.
+   then start FastAPI. At startup the API seeds the five demo doctors and catalog
+   links, creates default weekday schedule rules where none exist, and
+   materializes bookable slots for the next seven days. Repeated seeding does
+   not reset bookings. Schedule-rule changes are materialized at startup.
 
 The migrations enable Row Level Security and remove table access from
 unauthenticated and authenticated browser roles. The backend key bypasses RLS,

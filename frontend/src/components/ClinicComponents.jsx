@@ -54,7 +54,7 @@ export function SearchIcon() {
 
 export function AppointmentTable({ items, compact = false }) {
   if (!items.length) {
-    return <div className="empty-state"><span className="empty-state-mark" aria-hidden="true" /><strong>No appointments to show</strong><p>New bookings will appear here as soon as they’re made.</p></div>
+    return <div className="empty-state"><strong>No appointments to show</strong><p>New bookings will appear here as soon as they’re made.</p></div>
   }
   return (
     <div className={`table-wrap ${compact ? 'is-compact' : ''}`}>

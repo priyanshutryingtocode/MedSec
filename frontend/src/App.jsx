@@ -27,6 +27,8 @@ function App() {
   const [transcript, setTranscript] = useState([])
   const [muted, setMuted] = useState(false)
   const [assistantSpeaking, setAssistantSpeaking] = useState(false)
+  const [userSpeaking, setUserSpeaking] = useState(false)
+  const [assistantThinking, setAssistantThinking] = useState(false)
   const [visualizerVersion, setVisualizerVersion] = useState(0)
   const [callSeconds, setCallSeconds] = useState(0)
   const [appointmentQuery, setAppointmentQuery] = useState('')
@@ -225,6 +227,8 @@ function App() {
     setCallState('connecting')
     setCallSeconds(0)
     setAssistantSpeaking(false)
+    setUserSpeaking(false)
+    setAssistantThinking(false)
     setTranscript([])
     try {
       const audioSetup = ensureAudioGraph().catch(() => {})
@@ -247,6 +251,8 @@ function App() {
             clientRef.current = null
             setMuted(false)
             setAssistantSpeaking(false)
+            setUserSpeaking(false)
+            setAssistantThinking(false)
             if (remoteAudioRef.current) remoteAudioRef.current.srcObject = null
             micSourceRef.current?.disconnect()
             micSourceRef.current = null
@@ -255,13 +261,33 @@ function App() {
             setCallState('idle')
             refreshDashboard()
           },
-          onBotStartedSpeaking: () => setAssistantSpeaking(true),
-          onBotStoppedSpeaking: () => setAssistantSpeaking(false),
+          onVadUserStartedSpeaking: () => {
+            setUserSpeaking(true)
+            setAssistantThinking(false)
+            setAssistantSpeaking(false)
+          },
+          onVadUserStoppedSpeaking: () => {
+            setUserSpeaking(false)
+            setAssistantThinking(true)
+          },
+          onBotStartedSpeaking: () => {
+            setAssistantSpeaking(true)
+            setUserSpeaking(false)
+            setAssistantThinking(false)
+          },
+          onBotStoppedSpeaking: () => {
+            setAssistantSpeaking(false)
+            setAssistantThinking(false)
+          },
           onError: (message) => {
+            setUserSpeaking(false)
+            setAssistantThinking(false)
             setCallError(message?.data?.error || message?.data?.message || 'The voice call failed.')
             setCallState('error')
           },
           onDeviceError: (error) => {
+            setUserSpeaking(false)
+            setAssistantThinking(false)
             setCallError(error?.message || 'Microphone access is unavailable.')
             setCallState('error')
           },
@@ -287,7 +313,11 @@ function App() {
             if (!data?.text) return
             const id = data.final ? `user-${data.timestamp || Date.now()}` : 'user-live'
             addTranscriptLine({ id, speaker: 'You', text: data.text, pending: !data.final })
-            if (data.final) setTranscript((current) => current.filter((line) => line.id !== 'user-live'))
+            if (data.final) {
+              setTranscript((current) => current.filter((line) => line.id !== 'user-live'))
+              setUserSpeaking(false)
+              setAssistantThinking(true)
+            }
           },
           onBotOutput: (data) => {
             if (!data?.text) return
@@ -307,6 +337,8 @@ function App() {
       })
     } catch (error) {
       clientRef.current = null
+      setUserSpeaking(false)
+      setAssistantThinking(false)
       setCallError(error.message || 'Could not start the call. Check microphone permission and backend status.')
       setCallState('error')
     }
@@ -322,6 +354,8 @@ function App() {
     micAnalyserRef.current = null
     audioContextRef.current?.suspend().catch(() => {})
     setAssistantSpeaking(false)
+    setUserSpeaking(false)
+    setAssistantThinking(false)
     setCallState('idle')
     setMuted(false)
   }
@@ -396,6 +430,8 @@ function App() {
             transcriptBodyRef={transcriptBodyRef}
             callState={callState}
             assistantSpeaking={assistantSpeaking}
+            userSpeaking={userSpeaking}
+            assistantThinking={assistantThinking}
             muted={muted}
             callSeconds={callSeconds}
             callError={callError}

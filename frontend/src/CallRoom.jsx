@@ -20,6 +20,8 @@ export default function CallRoom({
   transcriptBodyRef,
   callState,
   assistantSpeaking,
+  userSpeaking,
+  assistantThinking,
   muted,
   callSeconds,
   callError,
@@ -43,16 +45,24 @@ export default function CallRoom({
       ? 'Let’s try that again.'
       : assistantSpeaking
         ? 'A voice in motion.'
-        : 'Take your time.'
+        : assistantThinking
+          ? 'Finding the right words.'
+          : userSpeaking
+            ? 'I’m with you.'
+            : 'Take your time.'
   const status = callState === 'connecting'
     ? 'Preparing your voice assistant'
     : callState === 'error'
       ? callError
       : assistantSpeaking
         ? 'Your clinic assistant is speaking'
-        : muted
-          ? 'Your microphone is muted'
-          : 'Your assistant is listening'
+        : assistantThinking
+          ? 'Working on that'
+          : userSpeaking
+            ? 'Listening to you'
+            : muted
+              ? 'Your microphone is muted'
+              : 'Ready when you are'
 
   return (
     <dialog ref={roomRef} className="call-room" onCancel={onCancel} aria-labelledby="call-room-title">
@@ -78,14 +88,14 @@ export default function CallRoom({
               <span className="orb-platform platform-front" />
               <div
                 ref={voiceOrbRef}
-                className={`voice-orb ${callState === 'connected' ? 'is-connected' : ''} ${assistantSpeaking ? 'is-speaking' : ''} ${muted ? 'is-muted' : ''}`}
+                className={`voice-orb ${callState === 'connected' ? 'is-connected' : ''} ${assistantSpeaking ? 'is-speaking' : ''} ${assistantThinking ? 'is-thinking' : ''} ${userSpeaking ? 'is-listening' : ''} ${muted ? 'is-muted' : ''}`}
               >
                 <i className="orb-ring ring-a"><b /></i>
                 <i className="orb-ring ring-b"><b /></i>
                 <i className="orb-ring ring-c"><b /></i>
                 <i className="orb-pearl"><b /><em /></i>
               </div>
-              <span className="orb-caption"><i />{assistantSpeaking ? 'SPEAKING' : muted ? 'MICROPHONE MUTED' : callState === 'connected' ? 'LISTENING' : 'VOICE CHANNEL'}</span>
+              <span className="orb-caption"><i />{assistantSpeaking ? 'SPEAKING' : assistantThinking ? 'THINKING' : userSpeaking ? 'LISTENING' : muted ? 'MICROPHONE MUTED' : callState === 'connected' ? 'READY' : 'VOICE CHANNEL'}</span>
             </div>
 
             <div className="call-controls">

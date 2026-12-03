@@ -28,6 +28,8 @@ SPECIALITY_ALIASES = {
     "paediatrician": "pediatrics",
     "paediatrics": "pediatrics",
     "gp": "general medicine",
+    "general physician": "general medicine",
+    "general doctor": "general medicine",
     "general practitioner": "general medicine",
     "general practice": "general medicine",
     "family doctor": "general medicine",

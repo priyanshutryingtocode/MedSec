@@ -170,6 +170,8 @@ svg { display: block; width: 18px; height: 18px; fill: none; stroke: currentColo
 .orb-pearl > em { position: absolute; right: 18%; bottom: 22%; width: 7px; height: 7px; border-radius: 50%; background: #bc8069; box-shadow: 0 0 9px rgb(188 128 105 / 60%); }
 .voice-orb.is-connected .orb-pearl { animation: pearl-breathe 4.2s ease-in-out infinite; }
 .voice-orb.is-speaking .orb-pearl { scale: var(--voice-scale); }
+.voice-orb.is-listening .orb-pearl { box-shadow: inset -19px -22px 34px rgb(49 67 44 / 22%), inset 10px 9px 23px rgb(255 255 255 / 90%), 13px 20px 28px rgb(43 57 42 / 16%), 0 0 38px rgb(144 167 124 / 42%); }
+.voice-orb.is-thinking .orb-ring { animation-duration: 5s; }
 .voice-orb.is-muted .orb-pearl { filter: saturate(.55); }
 @keyframes ring-turn { to { rotate: 360deg; } }
 @keyframes pearl-breathe { 50% { translate: 0 -4px; } }
